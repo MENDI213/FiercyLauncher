@@ -22,6 +22,7 @@ import requests
 from update_download import download_verified_asset
 from secure_archive import validate_zip, safe_extract_zip
 from github_service import _safe_github_get
+from tls_bootstrap import resolve_ca_bundle
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
     QApplication, QDialog, QLabel, QLineEdit, QPushButton, QVBoxLayout,
@@ -237,7 +238,21 @@ class InstallWorker(QThread):
                         "Не удалось создать ярлык рабочего стола: %s", shortcut_exc
                     )
             self.progress.emit(96, "Запуск FiercyLauncher…")
-            subprocess.Popen([str(executable)], cwd=str(target), close_fds=True)
+            # Setup is a PyInstaller one-file application. Its REQUESTS_CA_BUNDLE
+            # may point into Setup's temporary _MEI directory, which the bootloader
+            # removes when Setup exits. Pass the installed app's persistent bundle
+            # explicitly so the child never inherits a disposable certificate path.
+            installed_ca_bundle = resolve_ca_bundle(
+                certifi_path=target / "_internal" / "certifi" / "cacert.pem",
+                meipass=target / "_internal",
+                executable=executable,
+            )
+            child_env = os.environ.copy()
+            for variable in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSL_CERT_FILE"):
+                child_env[variable] = str(installed_ca_bundle)
+            subprocess.Popen(
+                [str(executable)], cwd=str(target), close_fds=True, env=child_env,
+            )
             self.progress.emit(100, f"Установка завершена: {target}")
             self.completed.emit(str(target))
         except Exception as exc:

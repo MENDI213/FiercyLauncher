@@ -92,3 +92,67 @@ def test_requests_session_uses_validated_ca_bundle(tmp_path: Path, monkeypatch: 
     session = requests.Session()
     settings = session.merge_environment_settings("https://example.invalid", {}, None, None, None)
     assert Path(settings["verify"]) == bundle.resolve()
+
+
+def test_stale_setup_meipass_ca_is_replaced_in_installed_onedir_launcher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """The setup's _MEI folder is deleted after it starts the installed app."""
+    installed = tmp_path / "FiercyLauncher"
+    bundle = make_bundle(installed / "_internal" / "certifi" / "cacert.pem")
+    setup_temp_bundle = make_bundle(
+        tmp_path / "Temp" / "_MEI000050342" / "certifi" / "cacert.pem"
+    )
+    for variable in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSL_CERT_FILE"):
+        monkeypatch.setenv(variable, str(setup_temp_bundle))
+
+    result = configure_tls_bundle(
+        certifi_path=bundle,
+        meipass=installed / "_internal",
+        executable=installed / "FiercyLauncher.exe",
+    )
+
+    assert result == bundle.resolve()
+    for variable in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "SSL_CERT_FILE"):
+        assert Path(os.environ[variable]) == bundle.resolve()
+
+
+def test_current_onefile_meipass_ca_is_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    current_meipass = tmp_path / "Temp" / "_MEI000099999"
+    bundle = make_bundle(current_meipass / "certifi" / "cacert.pem")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(bundle))
+    monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+
+    result = configure_tls_bundle(
+        certifi_path=bundle,
+        meipass=current_meipass,
+        executable=tmp_path / "FiercySetup.exe",
+    )
+
+    assert result == bundle.resolve()
+    assert Path(os.environ["REQUESTS_CA_BUNDLE"]) == bundle.resolve()
+
+
+def test_requests_session_ignores_stale_setup_meipass_after_launcher_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    import requests
+
+    installed = tmp_path / "FiercyLauncher"
+    bundle = make_bundle(installed / "_internal" / "certifi" / "cacert.pem")
+    stale = make_bundle(tmp_path / "Temp" / "_MEI000050342" / "certifi" / "cacert.pem")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(stale))
+    monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+
+    configure_tls_bundle(
+        certifi_path=bundle,
+        meipass=installed / "_internal",
+        executable=installed / "FiercyLauncher.exe",
+    )
+    session = requests.Session()
+    settings = session.merge_environment_settings("https://example.invalid", {}, None, None, None)
+    assert Path(settings["verify"]) == bundle.resolve()
