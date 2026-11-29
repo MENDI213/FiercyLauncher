@@ -34,6 +34,7 @@ from file_utils import close_file_descriptor, safe_unlink
 
 from version import LAUNCHER_NAME, LAUNCHER_VERSION
 from version_metadata import read_version_metadata
+from launch_tuning import prefer_gui_java
 from neoforge_support import (
     neoforge_maven_coordinates, filter_stable_neoforge_versions,
     neoforge_installer_url, neoforge_bmclapi_metadata_url, neoforge_bmclapi_list_url,
@@ -1300,15 +1301,29 @@ class LaunchWorker(QThread):
             jvm_args = ["-Xms512M", f"-Xmx{ram}G"]
             custom = shlex.split(self.jvm_arguments, posix=True) if self.jvm_arguments else []
             if any(arg.lower().startswith(("-xms", "-xmx")) for arg in custom):
-                raise RuntimeError("Параметры -Xms и -Xmx задаются ползунком памяти. Удали их из дополнительных JVM-аргументов.")
+                raise RuntimeError(
+                    "Параметры -Xms и -Xmx задаются ползунком памяти. Удали их из дополнительных JVM-аргументов.")
             jvm_args.extend(custom)
 
+            # ── FIX 401: отключаем запрос profile key pair через authlib-injector ──
+            # Без него клиент в офлайн-режиме (или с недействительным токеном)
+            # стучится в api.minecraftservices.com и получает 401.
+            try:
+                from authlib_support import ensure_authlib_injector, authlib_jvm_arguments
+                authlib_jar = ensure_authlib_injector(self.game_root)
+                jvm_args.extend(authlib_jvm_arguments(authlib_jar))
+            except Exception as authlib_error:
+                log.warning("authlib-injector не подготовлен, запуск без него: %s", authlib_error)
+
+            # java.exe opens a console on Windows even when its parent is a GUI app.
+            # Prefer the sibling javaw.exe for the actual game process.
+            launch_java = prefer_gui_java(java, windows=(os.name == "nt"))
             options = {
                 "username": str(self.account["name"]),
                 "uuid": str(self.account["id"]),
                 "token": str(self.account["access_token"]),
-                "executablePath": java,
-                "defaultExecutablePath": java,
+                "executablePath": launch_java,
+                "defaultExecutablePath": launch_java,
                 "jvmArguments": jvm_args,
                 "launcherName": LAUNCHER_NAME,
                 "launcherVersion": LAUNCHER_VERSION,
@@ -1319,18 +1334,28 @@ class LaunchWorker(QThread):
             if not command or not Path(command[0]).exists():
                 raise RuntimeError("Java executable не найден. Проверь путь в настройках.")
 
-            creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if os.name == "nt" else 0
+            creation_flags = 0
+            startup_info = None
+            if os.name == "nt":
+                creation_flags = (
+                    getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                )
+                startup_info = subprocess.STARTUPINFO()
+                startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                startup_info.wShowWindow = subprocess.SW_HIDE
             game_process = subprocess.Popen(
                 command,
                 cwd=str(self.instance_dir),
                 creationflags=creation_flags,
+                startupinfo=startup_info,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
                 close_fds=(os.name != "nt"),
             )
             log.info("Minecraft стартовал: pid=%s version=%s sharedRoot=%s gameDir=%s java=%s ram=%sG",
-                     game_process.pid, self.version_id, self.game_root, self.instance_dir, java, ram)
+                     game_process.pid, self.version_id, self.game_root, self.instance_dir, launch_java, ram)
             self.game_process_started.emit(int(game_process.pid))
             self.started_game.emit(f"Minecraft запущен · версия {self.version_id}")
         except Exception as exc:

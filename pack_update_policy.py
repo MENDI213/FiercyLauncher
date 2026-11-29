@@ -9,7 +9,7 @@ import hashlib
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from fiercy_pack_manifest import normalise_pack_path
+from fiercy_pack_manifest import FiercyPackError, normalise_pack_path
 
 
 def sha256_path(path: Path) -> str:
@@ -18,6 +18,20 @@ def sha256_path(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def require_fresh_manifest_for_launch(stale_manifest: bool, warning: str = "") -> None:
+    """Block a game launch unless the latest pack manifest was verified online.
+
+    The cached manifest remains useful for an explicit offline/manual install,
+    but it cannot prove that a mandatory modpack update is not waiting on GitHub.
+    """
+    if stale_manifest:
+        detail = str(warning or "GitHub вернул только сохранённую копию манифеста.").strip()
+        raise FiercyPackError(
+            "Запуск FiercyZombi заблокирован: не удалось проверить обязательные обновления "
+            "сборки на GitHub. Подключись к интернету и повтори запуск.\n\n" + detail
+        )
 
 
 def is_settings_path(relative: str) -> bool:

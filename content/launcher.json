@@ -2,10 +2,10 @@
   "schema": 1,
   "launcher": {
     "name": "FiercyLauncher",
-    "latest_version": "1.0.1.6",
+    "latest_version": "1.0.1.7",
     "minimum_version": "1.0.0.8",
     "maintenance_mode": false,
-    "announcement": "FiercyLauncher 1.0.1.6: обновлён раздел настроек, список сборок и безопасное обновление официальных файлов модпака.",
+    "announcement": "FiercyLauncher 1.0.1.7: обязательная проверка и установка обновлений FiercyZombi перед запуском; запуск Minecraft без консольного окна.",
     "recommended_minecraft_version": "1.21.1",
     "recommended_loader": "neoforge"
   },

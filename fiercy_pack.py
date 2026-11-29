@@ -1,8 +1,9 @@
-"""One-time FiercyZombi installation and explicit settings restore.
+"""FiercyZombi installation, mandatory pre-launch updates and settings restore.
 
 The launcher consumes a manifest generated in MENDI213/FiercyZombi by the
-repository's GitHub Actions workflow. Pack files are installed once and never
-silently replaced on normal game launches; settings can be restored separately.
+repository's GitHub Actions workflow. Before playing, it requires a fresh online
+manifest and reconciles managed official mods/TACZ. Player settings and unowned
+files are protected; the explicit reset action restores only pack settings.
 """
 from __future__ import annotations
 
@@ -29,7 +30,10 @@ from version import LAUNCHER_NAME, LAUNCHER_VERSION, USER_AGENT
 
 log = logging.getLogger("fiercy.pack")
 
-from pack_update_policy import build_pack_update_plan, build_settings_reset_state, sha256_path
+from pack_update_policy import (
+    build_pack_update_plan, build_settings_reset_state, sha256_path,
+    require_fresh_manifest_for_launch,
+)
 
 from fiercy_pack_manifest import (
     PACK_OWNER, PACK_REPO, PACK_BRANCH, PACK_ID, PACK_NAME, PACK_MANIFEST_NAME,
@@ -94,7 +98,7 @@ class FiercyPackSyncWorker(QThread):
                  download_control: DownloadTaskControl | None = None,
                  rate_limiter=None, ensure_runtime: bool = True,
                  existing_install: bool = False, reset_settings: bool = False,
-                 runtime_only: bool = False, parent=None):
+                 runtime_only: bool = False, require_fresh_manifest: bool = False, parent=None):
         super().__init__(parent)
         self.game_root = Path(game_root).expanduser().resolve()
         self.instance_dir = Path(instance_dir).expanduser().resolve()
@@ -106,6 +110,7 @@ class FiercyPackSyncWorker(QThread):
         self.existing_install = bool(existing_install)
         self.reset_settings = bool(reset_settings)
         self.runtime_only = bool(runtime_only)
+        self.require_fresh_manifest = bool(require_fresh_manifest)
         self.cancel_event = self.download_control.cancel_event
         self._session = requests.Session()
         self._thread_local = threading.local()
@@ -426,7 +431,7 @@ class FiercyPackSyncWorker(QThread):
         }
 
     def _install_content_once(self, manifest: dict, stale_manifest: bool, stale_warning: str) -> dict:
-        """Install initially, then safely reconcile official changes on explicit checks.
+        """Install initially, then safely reconcile official changes before launches/checks.
 
         Ordinary game launches never call this method. Existing tracked binaries are
         upgraded/removed only when their local SHA-256 still matches the previously
@@ -615,6 +620,8 @@ class FiercyPackSyncWorker(QThread):
                 self._emit(0, "Получение манифеста FiercyZombi с GitHub…")
                 cache_path = self.game_root / ".fiercy" / "packs" / PACK_ID / PACK_MANIFEST_NAME
                 manifest, stale, warning = fetch_pack_manifest(cache_path, self._session)
+                if self.require_fresh_manifest:
+                    require_fresh_manifest_for_launch(stale, warning)
                 pack = manifest["pack"]
                 self._checkpoint(0)
                 if self.reset_settings:

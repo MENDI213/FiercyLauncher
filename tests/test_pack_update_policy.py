@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+
+import pytest
 from pathlib import Path
 
 from pack_update_policy import build_pack_update_plan, build_settings_reset_state
@@ -267,3 +269,20 @@ def test_removed_disabled_mod_is_preserved_as_a_user_choice(tmp_path: Path):
     )
     assert plan["removals"] == []
     assert plan["preserved"] == ["mods/removed.jar"]
+
+
+def test_launch_requires_a_fresh_manifest_and_rejects_cached_fallback():
+    from fiercy_pack_manifest import FiercyPackError
+    from pack_update_policy import require_fresh_manifest_for_launch
+
+    require_fresh_manifest_for_launch(False, "")
+    with pytest.raises(FiercyPackError, match="Запуск FiercyZombi заблокирован"):
+        require_fresh_manifest_for_launch(True, "GitHub временно недоступен")
+
+
+def test_fresh_manifest_launch_gate_explains_why_offline_cache_is_not_enough():
+    from fiercy_pack_manifest import FiercyPackError
+    from pack_update_policy import require_fresh_manifest_for_launch
+
+    with pytest.raises(FiercyPackError, match="GitHub временно недоступен"):
+        require_fresh_manifest_for_launch(True, "GitHub временно недоступен")

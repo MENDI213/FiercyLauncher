@@ -2067,7 +2067,8 @@ class LauncherWindow(QMainWindow):
             self.fiercyzombi_status.setText(self._fiercyzombi_status_message or (
                 f"Установлена · Minecraft {profile.get('minecraft_version', PACK_DEFAULT_MINECRAFT)} · "
                 f"NeoForge {profile.get('loader_version', PACK_DEFAULT_LOADER_VERSION)} · "
-                "официальные файлы можно обновлять вручную. Личные настройки и дополнения сохраняются."
+                "обязательные обновления проверяются перед запуском и устанавливаются автоматически. "
+                "Личные настройки и дополнения сохраняются."
             ))
         else:
             self.fiercyzombi_install_button.setText("↓  УСТАНОВИТЬ FIERCYZOMBI")
@@ -2156,39 +2157,40 @@ class LauncherWindow(QMainWindow):
             self._launch_fiercyzombi_profile(profile, account, self.fiercyzombi_play_button)
 
     def _launch_fiercyzombi_profile(self, profile: dict, account: dict, button: QPushButton) -> None:
-        """Launch an installed pack directly; repair the pinned runtime only when needed."""
+        """Verify mandatory pack updates online and install them before every launch."""
         installed_id = str(profile.get("installed_version_id") or "").strip()
         installed_loader = str(profile.get("loader_version") or "").strip()
-        version_json = self.game_root / "versions" / installed_id / f"{installed_id}.json"
         expected_id = f"neoforge-{PACK_DEFAULT_LOADER_VERSION}"
+        version_json = self.game_root / "versions" / expected_id / f"{expected_id}.json"
         runtime_valid = False
         try:
             actual_id = find_installed_neoforge_version(
                 self.game_root, PACK_DEFAULT_MINECRAFT, PACK_DEFAULT_LOADER_VERSION
             )
-            runtime_valid = actual_id == expected_id
+            runtime_valid = (
+                actual_id == expected_id
+                and version_json.is_file()
+                and installed_id == expected_id
+                and installed_loader == PACK_DEFAULT_LOADER_VERSION
+            )
         except Exception as exc:
             log.warning("FiercyZombi NeoForge runtime needs repair before launch: %s", exc)
 
-        # A normal launch never touches GitHub pack files. This repair path is
-        # only entered for a missing/old/corrupt NeoForge runtime; the one-time
-        # installer migrates the old registry and preserves player-edited files.
-        if (not installed_id or not version_json.is_file()
-                or installed_loader != PACK_DEFAULT_LOADER_VERSION
-                or installed_id != expected_id or not runtime_valid):
-            self._start_fiercyzombi_sync(
-                profile, launch_after=(account, button),
-                ensure_runtime=True, existing_install=True, runtime_only=True,
-            )
-            return
-        self._start_launch(
-            installed_id, self.game_root,
-            self.profile_manager.instance_dir(str(profile["id"])), account, button,
+        # Launch is deliberately gated by an online manifest check. If GitHub
+        # cannot confirm the latest revision, the worker fails and the game is
+        # not started. If a newer revision exists, managed official mods/TACZ
+        # are updated first; local settings and user-owned files stay protected
+        # by the SHA-256 ownership policy.
+        self._start_fiercyzombi_sync(
+            profile, launch_after=(account, button),
+            ensure_runtime=not runtime_valid, existing_install=True,
+            runtime_only=False, require_fresh_manifest=True,
         )
 
     def _start_fiercyzombi_sync(self, profile: dict | None = None, launch_after=None,
                                 ensure_runtime: bool = True, existing_install: bool | None = None,
-                                reset_settings: bool = False, runtime_only: bool = False) -> None:
+                                reset_settings: bool = False, runtime_only: bool = False,
+                                require_fresh_manifest: bool = False) -> None:
         if self.fiercyzombi_worker and self.fiercyzombi_worker.isRunning():
             self._notify("FiercyZombi уже обрабатывается", "Дождись завершения текущей операции.", "info")
             return
@@ -2213,6 +2215,7 @@ class LauncherWindow(QMainWindow):
                 existing_install=bool(existing_install),
                 reset_settings=reset_settings,
                 runtime_only=runtime_only,
+                require_fresh_manifest=require_fresh_manifest,
                 parent=self,
             )
             self.fiercyzombi_worker = worker
@@ -2224,8 +2227,9 @@ class LauncherWindow(QMainWindow):
             self._register_download_task(
                 task_id,
                 "FiercyZombi · сброс настроек" if reset_settings else
-                ("FiercyZombi · восстановление NeoForge" if runtime_only else
-                 ("FiercyZombi · проверка обновлений" if existing_install else "FiercyZombi · первая установка")),
+                ("FiercyZombi · обязательная проверка перед запуском" if require_fresh_manifest else
+                 ("FiercyZombi · восстановление NeoForge" if runtime_only else
+                  ("FiercyZombi · проверка обновлений" if existing_install else "FiercyZombi · первая установка"))),
                 ("Восстановление config/defaultconfigs/kubejs/options.txt; моды не меняются."
                  if reset_settings else
                  ("Восстановление только Minecraft / NeoForge. Файлы модпака и настройки не проверяются."
@@ -2244,13 +2248,15 @@ class LauncherWindow(QMainWindow):
             self.fiercyzombi_progress.show()
             self.fiercyzombi_status.setText(
                 "Загрузка исходных настроек из GitHub…" if reset_settings else
-                ("Восстановление Minecraft / NeoForge…" if runtime_only else
-                 ("Проверка обновлений FiercyZombi…" if existing_install else "Первая установка FiercyZombi…"))
+                ("Проверяем обязательные обновления перед запуском…" if require_fresh_manifest else
+                 ("Восстановление Minecraft / NeoForge…" if runtime_only else
+                  ("Проверка обновлений FiercyZombi…" if existing_install else "Первая установка FiercyZombi…")))
             )
             self._set_status(
                 "сброс настроек FiercyZombi" if reset_settings else
-                ("восстановление NeoForge FiercyZombi" if runtime_only else
-                 ("обновление FiercyZombi" if existing_install else "установка FiercyZombi"))
+                ("обязательная проверка FiercyZombi перед запуском" if require_fresh_manifest else
+                 ("восстановление NeoForge FiercyZombi" if runtime_only else
+                  ("обновление FiercyZombi" if existing_install else "установка FiercyZombi")))
             )
             worker.start()
             self._refresh_fiercyzombi_card()
