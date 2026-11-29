@@ -15,6 +15,7 @@ import shutil
 import threading
 import time
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -218,6 +219,33 @@ class FiercyPackSyncWorker(QThread):
         self._emit(34, "Игровой загрузчик готов.")
         return version_id
 
+    def _download_entries_concurrently(self, entries: list[dict], total_bytes: int,
+                                        progress_lock: threading.Lock,
+                                        progress_state: dict) -> list[tuple[str, str, int]]:
+        """Download several independent pack files at once, with one shared progress counter."""
+        if not entries:
+            return []
+        worker_count = min(8, len(entries))
+        progress_state.setdefault("started", time.monotonic())
+        self._emit(-1, f"Загрузка файлов FiercyZombi · одновременно до {worker_count} потоков…")
+        results: dict[str, tuple[str, str, int]] = {}
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="FiercyPack") as pool:
+            futures = {
+                pool.submit(self._download_one, entry, total_bytes, 0, progress_lock, progress_state): entry
+                for entry in entries
+            }
+            for future in as_completed(futures):
+                entry = futures[future]
+                self._checkpoint(0)
+                result = future.result()
+                results[entry["path"]] = result
+                self.progress.emit(
+                    -1,
+                    f"Загружено файлов сборки: {len(results)}/{len(entries)} · "
+                    f"активных потоков: {max(0, len(entries) - len(results))}",
+                )
+        return [results[entry["path"]] for entry in entries]
+
     def _download_one(self, entry: dict, total_bytes: int, initial_done: int,
                       progress_lock: threading.Lock, progress_state: dict) -> tuple[str, str, int]:
         relative = entry["path"]
@@ -264,13 +292,13 @@ class FiercyPackSyncWorker(QThread):
                                 raise FiercyPackError(f"Файл {relative} оказался больше указанного в манифесте.")
                             digest.update(chunk)
                             output.write(chunk)
-                            elapsed = max(time.monotonic() - started, 0.001)
-                            current_speed = written / elapsed / 1048576
                             with progress_lock:
                                 progress_state["downloaded"] += len(chunk)
                                 combined = initial_done + progress_state["downloaded"]
                                 total = max(1, total_bytes)
                                 pct = min(99, int(combined * 100 / total))
+                                elapsed = max(time.monotonic() - progress_state.get("started", started), 0.001)
+                                current_speed = progress_state["downloaded"] / elapsed / 1048576
                             self.progress.emit(
                                 pct,
                                 f"FiercyZombi · {relative} · {written / 1048576:.1f} МБ · {current_speed:.2f} МБ/с",
@@ -369,6 +397,7 @@ class FiercyPackSyncWorker(QThread):
         backup_stamp = self._backup_stamp()
         self._emit(34, f"Сброс настроек FiercyZombi · {len(settings_entries)} файлов…")
         downloaded_count = 0
+        progress_state["started"] = time.monotonic()
 
         # Backup all currently tracked or repository-owned settings before any
         # replacement. Untracked files created by the player are not touched.
@@ -378,16 +407,14 @@ class FiercyPackSyncWorker(QThread):
             if destination.is_file():
                 self._backup_pack_file(entry["path"], backup_stamp)
 
-        for index, entry in enumerate(settings_entries, 1):
-            self._checkpoint(0)
-            _relative, _actual_hash, _size = self._download_one(
-                entry, total_bytes, 0, progress_lock, progress_state
-            )
-            downloaded_count += 1
-            self._emit(
-                34 + int(56 * min(total_bytes, progress_state["downloaded"]) / max(total_bytes, 1)),
-                f"Настройки восстановлены · {entry['path']} · {index}/{len(settings_entries)}",
-            )
+        reset_results = self._download_entries_concurrently(
+            settings_entries, total_bytes, progress_lock, progress_state
+        )
+        downloaded_count = len(reset_results)
+        self._emit(
+            90,
+            f"Настройки восстановлены · {downloaded_count}/{len(settings_entries)} файлов",
+        )
 
         removed_count = 0
         for relative in obsolete:
@@ -502,11 +529,12 @@ class FiercyPackSyncWorker(QThread):
 
         downloaded_count = 0
         updated_count = 0
-        for index, entry in enumerate(total_downloads, 1):
+        progress_state["started"] = time.monotonic()
+        downloaded_results = self._download_entries_concurrently(
+            total_downloads, total_bytes, progress_lock, progress_state
+        )
+        for entry, (relative, _actual_hash, _size) in zip(total_downloads, downloaded_results):
             self._checkpoint(0)
-            relative, _actual_hash, _size = self._download_one(
-                entry, total_bytes, 0, progress_lock, progress_state
-            )
             if entry.get("_fiercy_disabled"):
                 active_path = _safe_destination(self.instance_dir, relative)
                 disabled_path = _safe_destination(self.instance_dir, relative + ".disabled")
@@ -523,7 +551,7 @@ class FiercyPackSyncWorker(QThread):
             }
             self._emit(
                 34 + int(52 * min(total_bytes, progress_state["downloaded"]) / max(total_bytes, 1)),
-                f"Файл сборки обновлён · {relative} · {index}/{len(total_downloads)}",
+                f"Файл сборки получен · {relative} · {downloaded_count}/{len(total_downloads)}",
             )
 
         removed_count = 0
