@@ -165,6 +165,7 @@ class BootstrapWorker(QThread):
                     root / "toast_notifications.py", root / "path_utils.py",
                     root / "github_service.py",
                     root / "fiercy_pack.py", root / "fiercy_pack_manifest.py",
+                    root / "pack_update_policy.py", root / "pack_full_reset.py",
                     root / "update_download.py", root / "update_helper.py",
                     root / "assets" / "themes" / "dark.qss",
                 ]

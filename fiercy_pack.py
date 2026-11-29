@@ -26,13 +26,14 @@ from minecraft_service import _callback, install_neoforge_profile, resolve_java
 from neoforge_support import find_installed_neoforge_version
 from update_download import DownloadCancelled
 from file_utils import close_file_descriptor, safe_unlink
+from pack_full_reset import snapshot_full_reset, clear_full_reset_content, restore_full_reset_backup
 from version import LAUNCHER_NAME, LAUNCHER_VERSION, USER_AGENT
 
 log = logging.getLogger("fiercy.pack")
 
 from pack_update_policy import (
-    build_pack_update_plan, build_settings_reset_state, sha256_path,
-    require_fresh_manifest_for_launch,
+    build_pack_update_plan, build_settings_reset_state, build_legacy_ownership_registry,
+    sha256_path, require_fresh_manifest_for_launch,
 )
 
 from fiercy_pack_manifest import (
@@ -50,11 +51,20 @@ def fetch_pack_manifest(cache_path: Path, session: requests.Session | None = Non
     """Fetch the latest manifest; fall back only to a previously validated cache."""
     client = session or requests.Session()
     try:
+        # GitHub's raw-content CDN can briefly serve an older `main` manifest
+        # immediately after a push. A unique query and no-cache headers force a
+        # fresh read; launches must never accept a stale pack revision as current.
+        refresh_url = f"{PACK_MANIFEST_URL}?fiercy_refresh={time.time_ns()}"
         response = client.get(
-            PACK_MANIFEST_URL,
+            refresh_url,
             timeout=(8, 25),
-            headers={"User-Agent": USER_AGENT or f"{LAUNCHER_NAME}/{LAUNCHER_VERSION}",
-                     "Accept": "application/json"},
+            headers={
+                "User-Agent": USER_AGENT or f"{LAUNCHER_NAME}/{LAUNCHER_VERSION}",
+                "Accept": "application/json",
+                "Cache-Control": "no-cache, no-store, max-age=0, must-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0",
+            },
         )
         response.raise_for_status()
         payload = response.json()
@@ -98,7 +108,8 @@ class FiercyPackSyncWorker(QThread):
                  download_control: DownloadTaskControl | None = None,
                  rate_limiter=None, ensure_runtime: bool = True,
                  existing_install: bool = False, reset_settings: bool = False,
-                 runtime_only: bool = False, require_fresh_manifest: bool = False, parent=None):
+                 full_reset: bool = False, runtime_only: bool = False,
+                 require_fresh_manifest: bool = False, parent=None):
         super().__init__(parent)
         self.game_root = Path(game_root).expanduser().resolve()
         self.instance_dir = Path(instance_dir).expanduser().resolve()
@@ -109,6 +120,7 @@ class FiercyPackSyncWorker(QThread):
         self.ensure_runtime = bool(ensure_runtime)
         self.existing_install = bool(existing_install)
         self.reset_settings = bool(reset_settings)
+        self.full_reset = bool(full_reset)
         self.runtime_only = bool(runtime_only)
         self.require_fresh_manifest = bool(require_fresh_manifest)
         self.cancel_event = self.download_control.cancel_event
@@ -325,6 +337,80 @@ class FiercyPackSyncWorker(QThread):
             return {}
 
     @staticmethod
+    def _read_validated_manifest_cache(cache_path: Path) -> dict | None:
+        """Read the cached manifest before fetch_pack_manifest replaces it."""
+        try:
+            payload = json.loads(cache_path.read_text(encoding="utf-8"))
+            return validate_pack_manifest(payload)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, FiercyPackError):
+            return None
+
+    def _resolve_previous_manifest(
+        self, state_path: Path, current_manifest: dict, cached_manifest: dict | None
+    ) -> dict | None:
+        """Find the exact previous manifest revision recorded by a legacy install.
+
+        If the one-file cache has already been overwritten with the current
+        manifest, locate the generated-manifest commit whose parent is the old
+        source revision. This recovers the old SHA baseline without guessing.
+        """
+        state = self._read_state_document(state_path)
+        old_revision = str(state.get("manifest_revision", "")).strip().lower()
+        if not old_revision:
+            return None
+
+        for candidate in (cached_manifest, current_manifest):
+            if (isinstance(candidate, dict)
+                    and str(candidate.get("source", {}).get("revision", "")).lower() == old_revision):
+                return candidate
+
+        if len(old_revision) != 40 or any(ch not in "0123456789abcdef" for ch in old_revision):
+            log.warning("Не удалось мигрировать старую FiercyZombi: локальная ревизия манифеста некорректна.")
+            return None
+
+        api_url = f"https://api.github.com/repos/{PACK_OWNER}/{PACK_REPO}/commits"
+        headers = {
+            "User-Agent": USER_AGENT or f"{LAUNCHER_NAME}/{LAUNCHER_VERSION}",
+            "Accept": "application/vnd.github+json",
+            "Cache-Control": "no-cache",
+        }
+        try:
+            response = self._session.get(
+                api_url, params={"path": PACK_MANIFEST_NAME, "per_page": 100},
+                timeout=(8, 20), headers=headers,
+            )
+            response.raise_for_status()
+            commits = response.json()
+            if not isinstance(commits, list):
+                return None
+            for commit in commits:
+                if not isinstance(commit, dict):
+                    continue
+                parents = commit.get("parents", [])
+                if not any(str(parent.get("sha", "")).lower() == old_revision
+                           for parent in parents if isinstance(parent, dict)):
+                    continue
+                commit_sha = str(commit.get("sha", "")).strip().lower()
+                if len(commit_sha) != 40 or any(ch not in "0123456789abcdef" for ch in commit_sha):
+                    continue
+                old_url = f"{PACK_RAW_PREFIX}{commit_sha}/{PACK_MANIFEST_NAME}"
+                old_response = self._session.get(old_url, timeout=(8, 25), headers={
+                    **headers, "Accept": "application/json",
+                })
+                old_response.raise_for_status()
+                old_manifest = validate_pack_manifest(old_response.json())
+                if str(old_manifest["source"]["revision"]).lower() == old_revision:
+                    log.info("Восстановлен предыдущий манифест FiercyZombi: %s", old_revision)
+                    return old_manifest
+        except (requests.RequestException, ValueError, UnicodeError, FiercyPackError) as exc:
+            log.warning("Не удалось восстановить предыдущий манифест FiercyZombi (%s): %s", old_revision, exc)
+        log.warning(
+            "Предыдущий манифест FiercyZombi для ревизии %s не найден; неизвестные локальные файлы будут сохранены.",
+            old_revision,
+        )
+        return None
+
+    @staticmethod
     def _is_settings_file(relative: str) -> bool:
         return is_settings_pack_path(relative)
 
@@ -430,7 +516,106 @@ class FiercyPackSyncWorker(QThread):
             "backup_directory": str(self.instance_dir / ".fiercy" / "backups" / "pack-updates" / backup_stamp),
         }
 
-    def _install_content_once(self, manifest: dict, stale_manifest: bool, stale_warning: str) -> dict:
+    def _snapshot_full_reset(self, backup_stamp: str) -> Path:
+        return snapshot_full_reset(self.instance_dir, backup_stamp)
+
+    def _clear_full_reset_content(self) -> None:
+        clear_full_reset_content(self.instance_dir)
+
+    def _restore_full_reset_backup(self, backup_root: Path) -> None:
+        restore_full_reset_backup(self.instance_dir, backup_root)
+
+    def _full_reset_pack(self, manifest: dict) -> dict:
+        """Back up, wipe and re-download every managed pack file as one operation."""
+        entries = manifest["files"]
+        state_path = self.instance_dir / ".fiercy" / "managed-fiercyzombi.json"
+        state_document = self._read_state_document(state_path)
+        backup_stamp = self._backup_stamp()
+        backup_root = self._snapshot_full_reset(backup_stamp)
+        total_bytes = sum(int(item["size"]) for item in entries)
+        progress_lock = threading.Lock()
+        progress_state = {"downloaded": 0}
+        downloaded_count = 0
+
+        try:
+            self._emit(8, "Резервная копия создана. Очищаем файлы FiercyZombi…")
+            self._clear_full_reset_content()
+            for index, entry in enumerate(entries, 1):
+                self._checkpoint(0)
+                self._download_one(entry, total_bytes, 0, progress_lock, progress_state)
+                downloaded_count += 1
+                percent = 12 + int(84 * min(total_bytes, progress_state["downloaded"]) / max(total_bytes, 1))
+                self._emit(
+                    min(98, percent),
+                    f"Полный сброс · загружено {entry['path']} · {index}/{len(entries)}",
+                )
+
+            revision = str(manifest["source"]["revision"])
+            next_files = {
+                item["path"]: {
+                    "sha256": str(item["sha256"]),
+                    "size": int(item["size"]),
+                    "revision": revision,
+                }
+                for item in entries
+            }
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_json_write(state_path, {
+                "schema_version": 3,
+                "pack_id": PACK_ID,
+                "pack_version": manifest["pack"]["version"],
+                "manifest_revision": revision,
+                "installed_at": state_document.get("installed_at") or time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
+                ),
+                "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "installation_complete": True,
+                "installation_mode": "full-reset",
+                "manifest_stale": False,
+                "files": next_files,
+            })
+        except DownloadCancelled:
+            log.info("Полный сброс FiercyZombi отменён; восстанавливаем исходные файлы.")
+            try:
+                self._restore_full_reset_backup(backup_root)
+            except Exception as restore_error:
+                raise FiercyPackError(
+                    "Сброс отменён, но автоматический откат завершился ошибкой. "
+                    f"Резервная копия сохранена здесь: {backup_root}. Ошибка отката: {restore_error}"
+                ) from restore_error
+            raise
+        except Exception as reset_error:
+            log.exception("Полный сброс FiercyZombi не завершился; восстанавливаем резервную копию")
+            try:
+                self._restore_full_reset_backup(backup_root)
+            except Exception as restore_error:
+                raise FiercyPackError(
+                    "Полный сброс FiercyZombi прерван, и автоматический откат тоже завершился ошибкой. "
+                    f"Резервная копия сохранена здесь: {backup_root}. "
+                    f"Ошибка сброса: {reset_error}. Ошибка отката: {restore_error}"
+                ) from reset_error
+            raise FiercyPackError(
+                "Полный сброс не завершён. Исходные файлы автоматически восстановлены из резервной копии. "
+                f"Копия сохранена: {backup_root}. Причина: {reset_error}"
+            ) from reset_error
+
+        self._emit(100, f"Полный сброс FiercyZombi завершён · восстановлено файлов: {downloaded_count}.")
+        return {
+            "full_reset": True,
+            "files_total": len(entries),
+            "files_downloaded": downloaded_count,
+            "files_updated": 0,
+            "files_removed": 0,
+            "files_preserved": 0,
+            "installation_already_complete": False,
+            "manifest_stale": False,
+            "backup_directory": str(backup_root),
+        }
+
+    def _install_content_once(
+        self, manifest: dict, stale_manifest: bool, stale_warning: str,
+        previous_manifest: dict | None = None,
+    ) -> dict:
         """Install initially, then safely reconcile official changes before launches/checks.
 
         Ordinary game launches never call this method. Existing tracked binaries are
@@ -443,16 +628,28 @@ class FiercyPackSyncWorker(QThread):
         previous = _load_managed_state(state_path)
         state_document = self._read_state_document(state_path)
         revision = str(manifest["source"]["revision"])
+        previous_revision = str(state_document.get("manifest_revision", "")).strip()
+        same_revision = bool(
+            state_document.get("installation_complete") is True
+            and previous_revision == revision
+        )
 
-        if (state_document.get("installation_complete") is True
-                and str(state_document.get("manifest_revision", "")) == revision):
-            self._emit(100, "Сборка уже соответствует последнему манифесту. Локальные файлы не менялись.")
-            return {
-                "files_total": len(entries), "files_downloaded": 0, "files_updated": 0,
-                "files_removed": 0, "files_unchanged": len(entries), "files_preserved": 0,
-                "installation_already_complete": True,
-                "manifest_stale": bool(stale_manifest), "manifest_warning": stale_warning,
-            }
+        # Older launcher builds recorded the installed manifest revision but did
+        # not keep per-file SHA ownership. Recover only files that still exactly
+        # match the SHA values from that previous manifest. This lets official
+        # mods/TACZ update or disappear while edited/user-added files stay intact.
+        legacy_adopted = 0
+        if self.existing_install and previous_manifest:
+            inferred = build_legacy_ownership_registry(previous_manifest, self.instance_dir)
+            for relative, record in inferred.items():
+                if relative not in previous:
+                    previous[relative] = record
+                    legacy_adopted += 1
+            if legacy_adopted:
+                log.info(
+                    "Миграция FiercyZombi: восстановлено владение %d файлами по SHA-256 старой ревизии %s.",
+                    legacy_adopted, previous_revision or previous_manifest.get("source", {}).get("revision", "?"),
+                )
 
         migrating_existing = self.existing_install or bool(previous)
         plan = build_pack_update_plan(entries, previous, self.instance_dir)
@@ -480,6 +677,11 @@ class FiercyPackSyncWorker(QThread):
         next_files = dict(plan["next_files"])
         total_downloads = downloads + updates
         total_bytes = sum(int(item["size"]) for item in total_downloads)
+        log.info(
+            "FiercyZombi update plan: local_revision=%s remote_revision=%s downloads=%d updates=%d removals=%d preserved=%d legacy_adopted=%d",
+            previous_revision or "unknown", revision, len(downloads), len(updates), len(removals),
+            len(set(plan["preserved"])), legacy_adopted,
+        )
         progress_lock = threading.Lock()
         progress_state = {"downloaded": 0}
         backup_stamp = self._backup_stamp()
@@ -572,10 +774,17 @@ class FiercyPackSyncWorker(QThread):
         })
         for directory in MANAGED_ROOTS:
             (self.instance_dir / directory).mkdir(parents=True, exist_ok=True)
-        message = (
-            f"FiercyZombi обновлена · скачано {len(downloads)} · заменено {updated_count} · "
-            f"удалено {removed_count} · сохранено пользовательских файлов {len(set(plan['preserved']))}."
-        )
+        no_content_changes = not total_downloads and not removed_count
+        if same_revision and no_content_changes:
+            message = (
+                "FiercyZombi проверена: изменений нет · "
+                f"сохранено пользовательских файлов {len(set(plan['preserved']))}."
+            )
+        else:
+            message = (
+                f"FiercyZombi обновлена · скачано {len(downloads)} · заменено {updated_count} · "
+                f"удалено {removed_count} · сохранено пользовательских файлов {len(set(plan['preserved']))}."
+            )
         self._emit(100, message)
         return {
             "files_total": len(entries),
@@ -584,7 +793,8 @@ class FiercyPackSyncWorker(QThread):
             "files_removed": removed_count,
             "files_unchanged": len(plan["unchanged"]),
             "files_preserved": len(set(plan["preserved"])),
-            "installation_already_complete": False,
+            "installation_already_complete": bool(same_revision and no_content_changes),
+            "legacy_files_adopted": legacy_adopted,
             "manifest_stale": bool(stale_manifest),
             "manifest_warning": stale_warning,
             "backup_directory": (str(self.instance_dir / ".fiercy" / "backups" / "pack-updates" / backup_stamp)
@@ -619,18 +829,34 @@ class FiercyPackSyncWorker(QThread):
             else:
                 self._emit(0, "Получение манифеста FiercyZombi с GitHub…")
                 cache_path = self.game_root / ".fiercy" / "packs" / PACK_ID / PACK_MANIFEST_NAME
+                state_path = self.instance_dir / ".fiercy" / "managed-fiercyzombi.json"
+                cached_manifest = self._read_validated_manifest_cache(cache_path)
                 manifest, stale, warning = fetch_pack_manifest(cache_path, self._session)
                 if self.require_fresh_manifest:
                     require_fresh_manifest_for_launch(stale, warning)
+                log.info(
+                    "Получен манифест FiercyZombi: revision=%s generated_at=%s files=%d stale=%s",
+                    manifest["source"]["revision"], manifest.get("generated_at", ""),
+                    len(manifest["files"]), stale,
+                )
+                previous_manifest = (
+                    self._resolve_previous_manifest(state_path, manifest, cached_manifest)
+                    if self.existing_install and not self.reset_settings and not self.full_reset else None
+                )
                 pack = manifest["pack"]
                 self._checkpoint(0)
-                if self.reset_settings:
+                if self.full_reset:
+                    version_id = f"{pack['loader']}-{pack['loader_version']}"
+                    result = self._full_reset_pack(manifest)
+                elif self.reset_settings:
                     result = self._reset_pack_settings(manifest)
                     version_id = ""
                 else:
                     version_id = self._prepare_runtime(pack)
                     self._emit(34, f"Первая установка файлов FiercyZombi · версия {pack['version']}…")
-                    result = self._install_content_once(manifest, stale, warning)
+                    result = self._install_content_once(
+                        manifest, stale, warning, previous_manifest=previous_manifest
+                    )
                 result.update({
                     "manifest_stale": bool(stale),
                     "manifest_warning": warning,

@@ -286,3 +286,64 @@ def test_fresh_manifest_launch_gate_explains_why_offline_cache_is_not_enough():
 
     with pytest.raises(FiercyPackError, match="GitHub временно недоступен"):
         require_fresh_manifest_for_launch(True, "GitHub временно недоступен")
+
+
+def test_legacy_migration_adopts_only_files_matching_previous_manifest(tmp_path: Path):
+    from pack_update_policy import build_legacy_ownership_registry
+
+    old_mod = b"official-old"
+    edited_mod = b"player-edited-official"
+    user_mod = b"my-private-mod"
+    write(tmp_path, "mods/official.jar", old_mod)
+    write(tmp_path, "mods/edited.jar", edited_mod)
+    write(tmp_path, "mods/private.jar", user_mod)
+    old_manifest = {
+        "source": {"revision": "a" * 40},
+        "files": [
+            entry("mods/official.jar", old_mod),
+            entry("mods/edited.jar", b"official-before-edit"),
+            # A private mod is deliberately absent from the previous manifest.
+        ],
+    }
+
+    registry = build_legacy_ownership_registry(old_manifest, tmp_path)
+
+    assert set(registry) == {"mods/official.jar"}
+    assert registry["mods/official.jar"]["sha256"] == digest(old_mod)
+    assert registry["mods/official.jar"]["revision"] == "a" * 40
+
+
+def test_legacy_migration_enables_official_update_removal_and_new_download(tmp_path: Path):
+    from pack_update_policy import build_legacy_ownership_registry
+
+    old_mod = b"old-official-version"
+    changed_mod = b"new-official-version"
+    removed_mod = b"removed-official"
+    write(tmp_path, "mods/updated.jar", old_mod)
+    write(tmp_path, "mods/removed.jar", removed_mod)
+    old_manifest = {
+        "source": {"revision": "a" * 40},
+        "files": [entry("mods/updated.jar", old_mod), entry("mods/removed.jar", removed_mod)],
+    }
+    previous = build_legacy_ownership_registry(old_manifest, tmp_path)
+
+    plan = build_pack_update_plan(
+        [entry("mods/updated.jar", changed_mod), entry("mods/new.jar", b"new-mod")],
+        previous, tmp_path,
+    )
+
+    assert [item["path"] for item in plan["updates"]] == ["mods/updated.jar"]
+    assert [item["path"] for item in plan["downloads"]] == ["mods/new.jar"]
+    assert plan["removals"] == ["mods/removed.jar"]
+
+
+def test_legacy_migration_recognises_disabled_official_mod_without_reenabling_it(tmp_path: Path):
+    from pack_update_policy import build_legacy_ownership_registry
+
+    old_mod = b"official-disabled-mod"
+    write(tmp_path, "mods/disabled.jar.disabled", old_mod)
+    registry = build_legacy_ownership_registry(
+        {"source": {"revision": "b" * 40}, "files": [entry("mods/disabled.jar", old_mod)]},
+        tmp_path,
+    )
+    assert set(registry) == {"mods/disabled.jar"}

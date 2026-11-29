@@ -50,3 +50,13 @@ Python syntax and pure manifest tests can be run locally. This container does no
 have PyQt5 and cannot smoke-test the live Qt UI or run the Windows NeoForge installer.
 The user's Minecraft `latest.log`/`debug.log` was not present in the two uploaded ZIPs,
 so a specific game crash cause cannot yet be attributed to an error log.
+
+
+## Полный сброс (FiercyLauncher 1.0.1.9.7)
+
+На странице FiercyCity доступны две отдельные команды:
+
+- **Сбросить настройки** — восстанавливает только конфиги и `options.txt`.
+- **Полный сброс сборки** — после подтверждения создаёт копию всех файлов сборки в `.fiercy/backups/full-reset/`, очищает управляемые папки и загружает всё заново из свежего GitHub-манифеста. Сюда входят личные моды/ресурспаки/шейдеры, поэтому их нужно сохранить заранее или забрать из резервной копии.
+
+Обе операции не трогают `saves/`, `screenshots/`, `logs/`, другие профили и общий каталог Minecraft/NeoForge. Если полный сброс не завершится, лаунчер попытается восстановить прежние файлы автоматически; резервная копия остаётся доступна вручную.

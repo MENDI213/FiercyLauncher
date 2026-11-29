@@ -7,7 +7,7 @@ import shlex
 import time
 from pathlib import Path
 from typing import Iterable
-from authlib_support import ensure_authlib_injector, authlib_jvm_arguments
+
 
 def recommended_jvm_arguments(minecraft_version: str, loader: str, java_major: int | None) -> list[str]:
     """Return conservative G1GC options supported by mainstream Java runtimes.
@@ -130,13 +130,3 @@ def prefer_gui_java(java_path: str, windows: bool | None = None) -> str:
         if candidate.is_file():
             return str(candidate.resolve())
     return str(path.resolve())
-
-def add_authlib_arguments(jvm_args: list[str], game_root: str | Path,
-                          auth_server: str | None = None) -> list[str]:
-    """Добавляет -javaagent:authlib-injector.jar и отключает profile key pair."""
-    try:
-        jar = ensure_authlib_injector(game_root)
-        jvm_args.extend(authlib_jvm_arguments(jar, auth_server=auth_server))
-    except Exception as exc:
-        log.warning("authlib-injector не подготовлен, запуск без него: %s", exc)
-    return jvm_args

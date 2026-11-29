@@ -15,7 +15,7 @@ hidden = [
     "keyring.backends.Windows", "keyring.backends.SecretService",
     "ui_controls", "profile_dialog", "mod_service", "modpack_service", "instance_import", "storage_worker", "version_metadata",
     "activity_drawer", "download_control", "file_utils",
-    "fiercy_pack", "fiercy_pack_manifest",
+    "fiercy_pack", "fiercy_pack_manifest", "pack_update_policy", "pack_full_reset",
     "certifi", "certifi.core", "tls_bootstrap",
 ]
 hidden += collect_submodules("minecraft_launcher_lib")

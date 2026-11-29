@@ -313,6 +313,7 @@ class LauncherWindow(QMainWindow):
         self.fiercyzombi_profile_id = ""
         self._fiercyzombi_launch_after_sync = None
         self._fiercyzombi_reset_active = False
+        self._fiercyzombi_full_reset_active = False
         self._fiercyzombi_status_message = ""
         self._settings_dirty = False
         self._settings_committed = None
@@ -1980,6 +1981,15 @@ class LauncherWindow(QMainWindow):
         )
         self.fiercyzombi_reset_button.clicked.connect(self.reset_fiercyzombi_settings)
         actions.addWidget(self.fiercyzombi_reset_button)
+        self.fiercyzombi_full_reset_button = self._button("⟲  Полный сброс сборки", danger=True)
+        self.fiercyzombi_full_reset_button.setMinimumHeight(44)
+        self.fiercyzombi_full_reset_button.setEnabled(False)
+        self.fiercyzombi_full_reset_button.setToolTip(
+            "Полностью очистить папки сборки, включая mods, config, TACZ, ресурспаки, шейдеры и options, "
+            "а затем заново загрузить файлы. Перед очисткой создаётся резервная копия."
+        )
+        self.fiercyzombi_full_reset_button.clicked.connect(self.full_reset_fiercyzombi)
+        actions.addWidget(self.fiercyzombi_full_reset_button)
         self.fiercyzombi_cancel_button = self._button("Отмена", danger=True)
         self.fiercyzombi_cancel_button.setMinimumHeight(44)
         self.fiercyzombi_cancel_button.hide()
@@ -2019,8 +2029,9 @@ class LauncherWindow(QMainWindow):
         layout.addWidget(files_card)
 
         settings_note = QLabel(
-            "Настройки игрока остаются локальными: обычный запуск не перезаписывает config и options.txt. "
-            "Кнопка «Сбросить настройки» возвращает только конфиги и скрипты к исходному состоянию."
+            "Обычное обновление сохраняет твои локальные конфиги и дополнения. «Сбросить настройки» обновляет только "
+            "конфиги и options.txt; «Полный сброс сборки» очищает папки модпака и заново скачивает их, "
+            "предварительно сохранив полную резервную копию. Миры и логи не затрагиваются."
         )
         settings_note.setObjectName("Muted")
         settings_note.setWordWrap(True)
@@ -2054,12 +2065,14 @@ class LauncherWindow(QMainWindow):
         busy = bool(self.fiercyzombi_worker and self.fiercyzombi_worker.isRunning())
         self.fiercyzombi_play_button.setEnabled(installed and not busy)
         self.fiercyzombi_reset_button.setEnabled(installed and not busy)
+        self.fiercyzombi_full_reset_button.setEnabled(installed and not busy)
         self.fiercyzombi_install_button.setEnabled(not busy)
         self.fiercyzombi_cancel_button.setVisible(busy)
         if busy:
             self.fiercyzombi_install_button.setText(
-                "СБРОС НАСТРОЕК…" if self._fiercyzombi_reset_active else
-                ("ПРОВЕРКА ОБНОВЛЕНИЙ…" if installed else "ПЕРВАЯ УСТАНОВКА…")
+                "ПОЛНЫЙ СБРОС…" if self._fiercyzombi_full_reset_active else
+                ("СБРОС НАСТРОЕК…" if self._fiercyzombi_reset_active else
+                 ("ПРОВЕРКА ОБНОВЛЕНИЙ…" if installed else "ПЕРВАЯ УСТАНОВКА…"))
             )
             return
         if installed:
@@ -2144,6 +2157,31 @@ class LauncherWindow(QMainWindow):
         self._fiercyzombi_status_message = ""
         self._start_fiercyzombi_sync(profile, ensure_runtime=False, reset_settings=True)
 
+    def full_reset_fiercyzombi(self) -> None:
+        profile = self._fiercyzombi_profile()
+        if not profile or not profile.get("installed_version_id"):
+            self._notify("Сборка ещё не установлена", "Сначала установи FiercyZombi.", "warning")
+            return
+        answer = QMessageBox.question(
+            self,
+            "Полный сброс FiercyZombi",
+            "ВНИМАНИЕ: будет полностью очищено содержимое папок сборки и заново загружена официальная версия с GitHub.\n\n"
+            "Будут удалены и заменены: mods, config, defaultconfigs, kubejs, tacz, resourcepacks, "
+            "shaderpacks, datapacks и файлы options*.txt. Это удалит также личные моды, собственные конфиги, "
+            "ресурспаки и шейдеры из этой папки.\n\n"
+            "Миры (saves), скриншоты, логи, папки других профилей и сам Minecraft/NeoForge не удаляются.\n\n"
+            "Перед очисткой лаунчер создаст полную резервную копию. Продолжить?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self._fiercyzombi_status_message = ""
+        self._start_fiercyzombi_sync(
+            profile, ensure_runtime=False, existing_install=True, full_reset=True,
+            require_fresh_manifest=True,
+        )
+
     def play_fiercyzombi(self) -> None:
         profile = self._fiercyzombi_profile()
         if not profile or not profile.get("installed_version_id"):
@@ -2189,8 +2227,8 @@ class LauncherWindow(QMainWindow):
 
     def _start_fiercyzombi_sync(self, profile: dict | None = None, launch_after=None,
                                 ensure_runtime: bool = True, existing_install: bool | None = None,
-                                reset_settings: bool = False, runtime_only: bool = False,
-                                require_fresh_manifest: bool = False) -> None:
+                                reset_settings: bool = False, full_reset: bool = False,
+                                runtime_only: bool = False, require_fresh_manifest: bool = False) -> None:
         if self.fiercyzombi_worker and self.fiercyzombi_worker.isRunning():
             self._notify("FiercyZombi уже обрабатывается", "Дождись завершения текущей операции.", "info")
             return
@@ -2214,6 +2252,7 @@ class LauncherWindow(QMainWindow):
                 ensure_runtime=False if reset_settings else ensure_runtime,
                 existing_install=bool(existing_install),
                 reset_settings=reset_settings,
+                full_reset=full_reset,
                 runtime_only=runtime_only,
                 require_fresh_manifest=require_fresh_manifest,
                 parent=self,
@@ -2223,19 +2262,23 @@ class LauncherWindow(QMainWindow):
             self.fiercyzombi_task_id = task_id
             self._fiercyzombi_launch_after_sync = launch_after
             self._fiercyzombi_reset_active = bool(reset_settings)
+            self._fiercyzombi_full_reset_active = bool(full_reset)
             self._fiercyzombi_status_message = ""
             self._register_download_task(
                 task_id,
-                "FiercyZombi · сброс настроек" if reset_settings else
+                "FiercyZombi · полный сброс" if full_reset else
+                ("FiercyZombi · сброс настроек" if reset_settings else
                 ("FiercyZombi · обязательная проверка перед запуском" if require_fresh_manifest else
                  ("FiercyZombi · восстановление NeoForge" if runtime_only else
-                  ("FiercyZombi · проверка обновлений" if existing_install else "FiercyZombi · первая установка"))),
+                  ("FiercyZombi · проверка обновлений" if existing_install else "FiercyZombi · первая установка")))),
+                ("Полная очистка папок сборки с резервной копией и повторная загрузка всех файлов."
+                 if full_reset else
                 ("Восстановление config/defaultconfigs/kubejs/options.txt; моды не меняются."
                  if reset_settings else
                  ("Восстановление только Minecraft / NeoForge. Файлы модпака и настройки не проверяются."
                   if runtime_only else
                  ("Проверка обновлений официальных файлов. Изменённые и добавленные пользователем файлы сохраняются."
-                  if existing_install else "Minecraft 1.21.1 · NeoForge · первая установка файлов"))),
+                  if existing_install else "Minecraft 1.21.1 · NeoForge · первая установка файлов")))),
                 control=control, worker=worker, state="downloading",
             )
             worker.progress.connect(self._fiercyzombi_progress)
@@ -2247,16 +2290,18 @@ class LauncherWindow(QMainWindow):
             self.fiercyzombi_progress.setValue(0)
             self.fiercyzombi_progress.show()
             self.fiercyzombi_status.setText(
-                "Загрузка исходных настроек из GitHub…" if reset_settings else
+                "Создаём резервную копию и полностью переустанавливаем файлы сборки…" if full_reset else
+                ("Загрузка исходных настроек из GitHub…" if reset_settings else
                 ("Проверяем обязательные обновления перед запуском…" if require_fresh_manifest else
                  ("Восстановление Minecraft / NeoForge…" if runtime_only else
-                  ("Проверка обновлений FiercyZombi…" if existing_install else "Первая установка FiercyZombi…")))
+                  ("Проверка обновлений FiercyZombi…" if existing_install else "Первая установка FiercyZombi…"))))
             )
             self._set_status(
-                "сброс настроек FiercyZombi" if reset_settings else
+                "полный сброс FiercyZombi" if full_reset else
+                ("сброс настроек FiercyZombi" if reset_settings else
                 ("обязательная проверка FiercyZombi перед запуском" if require_fresh_manifest else
                  ("восстановление NeoForge FiercyZombi" if runtime_only else
-                  ("обновление FiercyZombi" if existing_install else "установка FiercyZombi")))
+                  ("обновление FiercyZombi" if existing_install else "установка FiercyZombi"))))
             )
             worker.start()
             self._refresh_fiercyzombi_card()
@@ -2292,6 +2337,8 @@ class LauncherWindow(QMainWindow):
             if self.fiercyzombi_task_id:
                 if result.get("runtime_repaired_only"):
                     details = "Minecraft / NeoForge восстановлен. Файлы сборки не менялись."
+                elif result.get("full_reset"):
+                    details = f"Полный сброс: заново загружено файлов {result.get('files_downloaded', 0)} · резервная копия создана."
                 elif result.get("settings_reset"):
                     details = f"Настроек восстановлено: {result.get('settings_files_reset', 0)} · удалено устаревших: {result.get('files_removed', 0)}"
                 else:
@@ -2317,6 +2364,17 @@ class LauncherWindow(QMainWindow):
                     "Игровое окружение восстановлено",
                     "Minecraft / NeoForge готовы к запуску. GitHub-манифест и файлы модпака не затрагивались.",
                     "success",
+                )
+            elif result.get("full_reset"):
+                self._fiercyzombi_status_message = (
+                    f"Полный сброс завершён · загружено файлов: {result.get('files_downloaded', 0)}. "
+                    f"Резервная копия: {result.get('backup_directory', '')}"
+                )
+                self._notify(
+                    "Полный сброс FiercyZombi завершён",
+                    f"Официальная сборка загружена заново ({result.get('files_downloaded', 0)} файлов). "
+                    f"Резервная копия находится здесь:\n{result.get('backup_directory', '')}",
+                    "success", 10000,
                 )
             elif result.get("settings_reset"):
                 self._fiercyzombi_status_message = (
@@ -2369,6 +2427,7 @@ class LauncherWindow(QMainWindow):
             self.fiercyzombi_profile_id = ""
             self._fiercyzombi_launch_after_sync = None
             self._fiercyzombi_reset_active = False
+            self._fiercyzombi_full_reset_active = False
             self.fiercyzombi_progress.hide()
             self._refresh_fiercyzombi_card()
 
@@ -2383,6 +2442,7 @@ class LauncherWindow(QMainWindow):
         self.fiercyzombi_profile_id = ""
         self._fiercyzombi_launch_after_sync = None
         self._fiercyzombi_reset_active = False
+        self._fiercyzombi_full_reset_active = False
         self._refresh_fiercyzombi_card()
 
     def _fiercyzombi_cancelled(self) -> None:
@@ -2395,6 +2455,7 @@ class LauncherWindow(QMainWindow):
         self.fiercyzombi_profile_id = ""
         self._fiercyzombi_launch_after_sync = None
         self._fiercyzombi_reset_active = False
+        self._fiercyzombi_full_reset_active = False
         self._refresh_fiercyzombi_card()
 
     def cancel_fiercyzombi(self) -> None:

@@ -9,7 +9,7 @@ import hashlib
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from fiercy_pack_manifest import FiercyPackError, normalise_pack_path
+from fiercy_pack_manifest import FiercyPackError, normalise_pack_path, _safe_destination
 
 
 def sha256_path(path: Path) -> str:
@@ -18,6 +18,59 @@ def sha256_path(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def build_legacy_ownership_registry(
+    previous_manifest: dict[str, Any] | None,
+    instance_root: str | Path,
+) -> dict[str, dict[str, Any]]:
+    """Recover ownership for an older install without a managed-file registry.
+
+    A file is adopted only when its current bytes exactly match the SHA-256 from
+    the manifest revision recorded by the old install. Player-edited files,
+    unrelated additions and path collisions therefore remain unowned. A disabled
+    official mod (``name.jar.disabled``) is recognised without re-enabling it.
+    """
+    if not isinstance(previous_manifest, dict):
+        return {}
+    source = previous_manifest.get("source", {})
+    revision = str(source.get("revision", "")).strip().lower() if isinstance(source, dict) else ""
+    entries = previous_manifest.get("files", [])
+    if not isinstance(entries, list):
+        return {}
+
+    root = Path(instance_root).expanduser().resolve()
+    recovered: dict[str, dict[str, Any]] = {}
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        try:
+            relative = normalise_pack_path(str(item.get("path", "")))
+            expected_sha = str(item.get("sha256", "")).strip().lower()
+            size = int(item.get("size", -1))
+            if len(expected_sha) != 64 or size < 0:
+                continue
+            target = _safe_destination(root, relative)
+            candidate = target
+            if not candidate.is_file():
+                parts = PurePosixPath(relative)
+                if (len(parts.parts) > 1 and parts.parts[0].casefold() == "mods"
+                        and parts.suffix.casefold() == ".jar"):
+                    candidate = _safe_destination(root, relative + ".disabled")
+            if not candidate.is_file() or candidate.is_symlink():
+                continue
+            actual_sha = sha256_path(candidate)
+            if actual_sha != expected_sha:
+                continue
+            recovered[relative] = {
+                "sha256": expected_sha,
+                "size": size,
+                "revision": revision,
+            }
+        except (OSError, ValueError, TypeError, FiercyPackError):
+            # A missing, edited, unsafe, or malformed local file is not adopted.
+            continue
+    return recovered
 
 
 def require_fresh_manifest_for_launch(stale_manifest: bool, warning: str = "") -> None:
