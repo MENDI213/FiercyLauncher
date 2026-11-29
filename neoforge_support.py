@@ -21,6 +21,33 @@ BMCLAPI_BASE = "https://bmclapi2.bangbang93.com"
 BMCLAPI_MAVEN_MIRROR = f"{BMCLAPI_BASE}/maven/"
 
 
+def is_trusted_neoforge_download_url(url: str) -> bool:
+    """Accept HTTPS Maven endpoints and the documented CDN hosts BMCLAPI redirects to.
+
+    BMCLAPI uses several edge hosts. The launcher validates each artifact against the
+    SHA-1 embedded in the official NeoForge installer before moving it into libraries/.
+    Unknown hosts, non-HTTPS redirects, credentials and custom ports remain rejected.
+    """
+    try:
+        parsed = urlsplit(str(url or ""))
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https" or parsed.username or parsed.password:
+        return False
+    if port not in (None, 443):
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host in {
+        "maven.neoforged.net", "maven.minecraftforge.net",
+        "bmclapi2.bangbang93.com", "bmclapi.bangbang93.com",
+        "mirrors.ustc.edu.cn", "bmclapi.lunar.cc",
+    }:
+        return True
+    # BMCLAPI currently distributes files through numbered Sakura edge hosts.
+    return bool(re.fullmatch(r"bmclapi(?:[0-9]+)?\.sakura\.sld\.tw", host))
+
+
 def neoforge_bmclapi_list_url(minecraft_version: str) -> str:
     """BMCLAPI's documented list endpoint, scoped to one Minecraft version."""
     from urllib.parse import quote

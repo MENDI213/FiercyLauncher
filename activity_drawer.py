@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
-    QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QToolButton,
+    QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QStackedWidget, QScrollArea, QWidget, QProgressBar, QSpinBox,
     QListWidget, QListWidgetItem, QCheckBox,
 )
@@ -104,6 +104,7 @@ class ActivityDrawer(QFrame):
         super().__init__(parent)
         self.setObjectName("ActivityDrawer")
         self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setAutoFillBackground(True)
         self.setFixedWidth(408)
         self._rows: dict[str, DownloadRow] = {}
         self._filters = {k: bool((filters or {}).get(k, True)) for k in ("info", "success", "warning", "error")}
@@ -121,11 +122,12 @@ class ActivityDrawer(QFrame):
         self.counter_label.setObjectName("Muted")
         title_col.addWidget(self.counter_label)
         header.addLayout(title_col, 1)
-        close = QToolButton()
-        close.setObjectName("ToastClose")
-        close.setText("×")
-        close.clicked.connect(self.closeRequested)
-        header.addWidget(close, 0, Qt.AlignTop)
+        self.hide_button = QPushButton("Скрыть панель")
+        self.hide_button.setObjectName("SecondaryButton")
+        self.hide_button.setCursor(Qt.PointingHandCursor)
+        self.hide_button.setToolTip("Свернуть центр активности. Загрузки продолжатся.")
+        self.hide_button.clicked.connect(self.closeRequested)
+        header.addWidget(self.hide_button, 0, Qt.AlignTop)
         root.addLayout(header)
 
         tabs = QHBoxLayout()

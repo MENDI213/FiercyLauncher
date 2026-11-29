@@ -16,6 +16,7 @@ from neoforge_support import (
     maven_artifact_path,
     neoforge_mirror_url,
     extract_neoforge_installer_libraries,
+    is_trusted_neoforge_download_url,
 )
 
 
@@ -209,3 +210,26 @@ def test_neoforge_prefetch_refuses_mirrorable_library_without_sha1(tmp_path: Pat
         archive.writestr("version.json", json.dumps({"id": "neoforge-21.1.268", "libraries": []}))
     with pytest.raises(ValueError, match="не содержит SHA-1"):
         extract_neoforge_installer_libraries(installer)
+
+
+def test_trusted_neoforge_mirror_cdn_redirect_hosts():
+    assert is_trusted_neoforge_download_url(
+        "https://mirrors.ustc.edu.cn/maven/net/neoforged/neoforge/21.1.268/neoforge-21.1.268.jar"
+    )
+    assert is_trusted_neoforge_download_url(
+        "https://bmclapi22.sakura.sld.tw/maven/net/neoforged/neoforge/21.1.268/neoforge-21.1.268.jar"
+    )
+    assert is_trusted_neoforge_download_url(
+        "https://bmclapi.sakura.sld.tw/maven/net/neoforged/neoforge/21.1.268/neoforge-21.1.268.jar"
+    )
+    assert is_trusted_neoforge_download_url(
+        "https://bmclapi.lunar.cc/maven/net/neoforged/neoforge/21.1.268/neoforge-21.1.268.jar"
+    )
+
+
+def test_untrusted_or_insecure_neoforge_redirect_hosts_are_rejected():
+    assert not is_trusted_neoforge_download_url("http://mirrors.ustc.edu.cn/file.jar")
+    assert not is_trusted_neoforge_download_url("https://example.com/file.jar")
+    assert not is_trusted_neoforge_download_url("https://bmclapi22.sakura.sld.tw:8443/file.jar")
+    assert not is_trusted_neoforge_download_url("https://user@mirrors.ustc.edu.cn/file.jar")
+    assert not is_trusted_neoforge_download_url("https://mirrors.ustc.edu.cn:bad/file.jar")

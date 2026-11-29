@@ -40,6 +40,7 @@ from neoforge_support import (
     neoforge_bmclapi_installer_url, extract_neoforge_versions,
     BMCLAPI_BASE, BMCLAPI_MAVEN_MIRROR, ensure_launcher_profiles, find_installed_neoforge_version,
     extract_neoforge_installer_libraries, neoforge_mirror_url,
+    is_trusted_neoforge_download_url,
 )
 
 log = logging.getLogger("fiercy.minecraft")
@@ -179,10 +180,7 @@ def _download_neoforge_file(url: str | list[str] | tuple[str, ...], destination:
                     final_url = str(response.url or source_url)
                     final = urlsplit(final_url)
                     final_host = (final.hostname or "").lower().rstrip(".")
-                    if final.scheme != "https" or final_host not in {
-                        "bmclapi2.bangbang93.com", "bmclapi.bangbang93.com",
-                        "maven.neoforged.net", "maven.minecraftforge.net",
-                    }:
+                    if not is_trusted_neoforge_download_url(final_url):
                         raise RuntimeError(f"Источник установщика перенаправил на недоверенный адрес: {final_host}")
                     content_type = str(response.headers.get("Content-Type", "")).lower()
                     if "text/html" in content_type:
@@ -308,13 +306,10 @@ def _download_neoforge_library(entry: dict, libraries_root: Path, cancel_event=N
                 headers={"User-Agent": LAUNCHER_NAME, "Accept-Encoding": "identity"},
             ) as response:
                 response.raise_for_status()
-                final = urlsplit(str(response.url or source_url))
+                final_url = str(response.url or source_url)
+                final = urlsplit(final_url)
                 final_host = (final.hostname or "").lower().rstrip(".")
-                allowed_hosts = {
-                    "bmclapi2.bangbang93.com", "bmclapi.bangbang93.com",
-                    "maven.neoforged.net", "maven.minecraftforge.net",
-                }
-                if final.scheme != "https" or final_host not in allowed_hosts:
+                if not is_trusted_neoforge_download_url(final_url):
                     raise RuntimeError(f"Зависимость перенаправлена на недоверенный адрес: {final_host}")
                 content_length = int(response.headers.get("Content-Length", "0") or 0)
                 expected_size = int(entry.get("size") or 0)
@@ -583,7 +578,7 @@ def install_neoforge_client(minecraft_version: str, loader_version: str, game_ro
 
     command = [
         installer_java, "-Djava.awt.headless=true", "-Djava.net.preferIPv4Stack=true",
-        "-jar", str(installer), "--install-client", str(game_root),
+        "-jar", str(installer), "--installClient", str(game_root.resolve()),
         "--mirror", BMCLAPI_MAVEN_MIRROR,
     ]
     log.info("Запуск официального NeoForge installer: mc=%s loader=%s root=%s mirror=%s bootstrap_profile=%s",

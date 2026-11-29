@@ -53,7 +53,7 @@ from modrinth_ui import ModrinthCatalogWidget, ModrinthProjectDetailsDialog
 from activity_drawer import ActivityDrawer
 from download_control import DownloadRateLimiter, DownloadTaskControl
 from fiercy_pack import (FiercyPackSyncWorker, PACK_DEFAULT_MINECRAFT, PACK_DEFAULT_LOADER,
-                         PACK_DEFAULT_LOADER_VERSION, PACK_REPOSITORY_URL, PACK_ID, PACK_NAME)
+                         PACK_DEFAULT_LOADER_VERSION, PACK_ID, PACK_NAME)
 
 log = logging.getLogger("fiercy.ui")
 ROOT = Path(__file__).resolve().parent
@@ -1566,29 +1566,32 @@ class LauncherWindow(QMainWindow):
         scroll, layout = self._scroll_page()
         layout.addWidget(self._heading(
             "FIERCY NETWORK", "FiercyCity",
-            "Официальные сборки и игровые проекты Fiercy. Установка, проверка и запуск — в одном месте."
+            "Игровые сборки Fiercy. Установка, файлы и запуск собраны в одном месте."
         ))
 
         pack_card = self._card_widget(hero=True)
         pack_card.setObjectName("FiercyZombiCard")
-        pack_row = QHBoxLayout(pack_card)
-        pack_row.setContentsMargins(24, 22, 24, 22)
-        pack_row.setSpacing(20)
+        pack_layout = QVBoxLayout(pack_card)
+        pack_layout.setContentsMargins(22, 20, 22, 20)
+        pack_layout.setSpacing(16)
 
+        intro_row = QHBoxLayout()
+        intro_row.setSpacing(18)
         emblem = QLabel("FZ")
         emblem.setObjectName("FiercyZombiEmblem")
         emblem.setAlignment(Qt.AlignCenter)
-        emblem.setFixedSize(112, 112)
+        emblem.setFixedSize(92, 92)
         emblem.setStyleSheet(
-            "QLabel#FiercyZombiEmblem { color:#fff; font-size:32px; font-weight:900; "
-            "border-radius:22px; border:1px solid rgba(255,255,255,55); "
+            "QLabel#FiercyZombiEmblem { color:#fff; font-size:29px; font-weight:900; "
+            "border-radius:20px; border:1px solid rgba(255,255,255,65); "
             "background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #7d2939, stop:0.52 #d44c55, stop:1 #ef9b55); }"
         )
-        pack_row.addWidget(emblem, 0, Qt.AlignTop)
+        intro_row.addWidget(emblem, 0, Qt.AlignTop)
 
-        info = QVBoxLayout()
-        info.setSpacing(8)
+        intro = QVBoxLayout()
+        intro.setSpacing(7)
         title_row = QHBoxLayout()
+        title_row.setSpacing(10)
         title = QLabel("FiercyZombi")
         title.setObjectName("HeroTitle")
         title_row.addWidget(title)
@@ -1596,87 +1599,121 @@ class LauncherWindow(QMainWindow):
         official.setObjectName("Pill")
         title_row.addWidget(official, 0, Qt.AlignVCenter)
         title_row.addStretch(1)
-        info.addLayout(title_row)
+        intro.addLayout(title_row)
 
         description = QLabel(
-            "Зомби-апокалипсис для Minecraft: оружие TACZ, модифицированный мир, "
-            "ресурспаки и шейдеры. Лаунчер установит точную версию NeoForge и один раз "
-            "скачает файлы сборки с проверкой SHA-256. После этого пользовательские "
-            "настройки остаются локальными."
+            "Зомби-апокалипсис, огнестрельное оружие TACZ и выживание. "
+            "Лаунчер установит Minecraft 1.21.1, точный NeoForge 21.1.268 "
+            "и игровые файлы с проверкой SHA-256."
         )
         description.setObjectName("HeroCopy")
         description.setWordWrap(True)
         description.setMinimumWidth(0)
-        info.addWidget(description)
+        intro.addWidget(description)
 
         meta = QHBoxLayout()
-        for label_text in ("MINECRAFT 1.21.1", "NEOFORGE", "JAVA 21", "ONE-TIME DOWNLOAD"):
+        meta.setSpacing(7)
+        for label_text in ("MINECRAFT 1.21.1", "NEOFORGE 21.1.268", "JAVA 21", "ОДНОРАЗОВАЯ УСТАНОВКА"):
             badge = QLabel(label_text)
             badge.setObjectName("StatusText")
             badge.setStyleSheet(
-                "QLabel { padding:5px 9px; border-radius:9px; background:rgba(255,255,255,10); "
-                "border:1px solid rgba(255,255,255,20); font-weight:700; }"
+                "QLabel { padding:6px 9px; border-radius:9px; background:rgba(255,255,255,16); "
+                "border:1px solid rgba(255,255,255,30); font-weight:800; }"
             )
             meta.addWidget(badge)
         meta.addStretch(1)
-        info.addLayout(meta)
+        intro.addLayout(meta)
+        intro_row.addLayout(intro, 1)
+        pack_layout.addLayout(intro_row)
 
-        self.fiercyzombi_status = QLabel("Сборка ещё не установлена. Нажми «Установить FiercyZombi».")
+        status_panel = QFrame()
+        status_panel.setObjectName("FiercyPackStatusPanel")
+        status_panel.setStyleSheet(
+            "QFrame#FiercyPackStatusPanel { background:rgba(0,0,0,24); "
+            "border:1px solid rgba(255,255,255,24); border-radius:12px; }"
+        )
+        status_layout = QVBoxLayout(status_panel)
+        status_layout.setContentsMargins(14, 11, 14, 11)
+        status_layout.setSpacing(7)
+        status_heading = QLabel("СОСТОЯНИЕ СБОРКИ")
+        status_heading.setObjectName("Eyebrow")
+        status_layout.addWidget(status_heading)
+        self.fiercyzombi_status = QLabel("Сборка ещё не установлена. Нажми «Установить сборку».")
         self.fiercyzombi_status.setObjectName("StatusText")
         self.fiercyzombi_status.setWordWrap(True)
-        info.addWidget(self.fiercyzombi_status)
+        status_layout.addWidget(self.fiercyzombi_status)
         self.fiercyzombi_progress = QProgressBar()
         self.fiercyzombi_progress.setRange(0, 100)
         self.fiercyzombi_progress.setValue(0)
         self.fiercyzombi_progress.hide()
-        info.addWidget(self.fiercyzombi_progress)
+        status_layout.addWidget(self.fiercyzombi_progress)
+        pack_layout.addWidget(status_panel)
 
         actions = QHBoxLayout()
-        self.fiercyzombi_install_button = self._button("↓  УСТАНОВИТЬ FIERCYZOMBI", primary=True)
-        self.fiercyzombi_install_button.setMinimumHeight(46)
+        actions.setSpacing(9)
+        self.fiercyzombi_install_button = self._button("↓  Установить сборку", primary=True)
+        self.fiercyzombi_install_button.setMinimumHeight(44)
         self.fiercyzombi_install_button.clicked.connect(self.install_fiercyzombi)
         actions.addWidget(self.fiercyzombi_install_button)
-        self.fiercyzombi_play_button = self._button("▶  ИГРАТЬ", primary=True)
-        self.fiercyzombi_play_button.setMinimumHeight(46)
+        self.fiercyzombi_play_button = self._button("▶  Играть")
+        self.fiercyzombi_play_button.setMinimumHeight(44)
         self.fiercyzombi_play_button.setEnabled(False)
         self.fiercyzombi_play_button.clicked.connect(self.play_fiercyzombi)
         actions.addWidget(self.fiercyzombi_play_button)
-        self.fiercyzombi_reset_button = self._button("СБРОСИТЬ НАСТРОЙКИ", danger=True)
-        self.fiercyzombi_reset_button.setMinimumHeight(46)
+        self.fiercyzombi_reset_button = self._button("↺  Сбросить настройки", danger=True)
+        self.fiercyzombi_reset_button.setMinimumHeight(44)
         self.fiercyzombi_reset_button.setEnabled(False)
         self.fiercyzombi_reset_button.setToolTip(
-            "Вернуть config, defaultconfigs, kubejs и options.txt к файлам из GitHub. "
+            "Вернуть config, defaultconfigs, kubejs и options.txt к исходным файлам сборки. "
             "Моды, ресурспаки и сохранения не затрагиваются."
         )
         self.fiercyzombi_reset_button.clicked.connect(self.reset_fiercyzombi_settings)
         actions.addWidget(self.fiercyzombi_reset_button)
         self.fiercyzombi_cancel_button = self._button("Отмена", danger=True)
-        self.fiercyzombi_cancel_button.setMinimumHeight(46)
+        self.fiercyzombi_cancel_button.setMinimumHeight(44)
         self.fiercyzombi_cancel_button.hide()
         self.fiercyzombi_cancel_button.clicked.connect(self.cancel_fiercyzombi)
         actions.addWidget(self.fiercyzombi_cancel_button)
         actions.addStretch(1)
-        info.addLayout(actions)
-        pack_row.addLayout(info, 1)
+        pack_layout.addLayout(actions)
         layout.addWidget(pack_card)
 
-        repository_card, repository_box = self._section_card(
-            "Репозиторий сборки",
-            "Файлы сборки скачиваются один раз при первой установке. Во время обычного запуска "
-            "лаунчер не сверяет и не заменяет их, поэтому пользовательские настройки остаются локальными."
+        files_card = self._card_widget()
+        files_card.setObjectName("FiercyFilesCard")
+        files_row = QHBoxLayout(files_card)
+        files_row.setContentsMargins(20, 18, 20, 18)
+        files_row.setSpacing(16)
+        files_info = QVBoxLayout()
+        files_info.setSpacing(6)
+        files_title = QLabel("ФАЙЛЫ СБОРКИ")
+        files_title.setObjectName("SectionTitle")
+        files_info.addWidget(files_title)
+        files_description = QLabel(
+            "Открой локальную папку FiercyZombi, чтобы управлять модами, конфигами, "
+            "TACZ, ресурспаками, шейдерами и options.txt. Файлы сборки хранятся отдельно "
+            "от других профилей Minecraft."
         )
-        repo_link = self._button("Открыть MENDI213/FiercyZombi")
-        repo_link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(PACK_REPOSITORY_URL)))
-        repository_box.addWidget(repo_link, 0, Qt.AlignLeft)
-        self.fiercyzombi_repo_hint = QLabel(
-            "Добавляй config/, defaultconfigs/, kubejs/ и options.txt в репозиторий. "
-            "Кнопка «Сбросить настройки» восстановит только эти файлы, не меняя моды и ресурсы. "
-            "Обновлённый генератор манифеста лежит в FiercyZombi_GitHub_Update."
+        files_description.setObjectName("HeroCopy")
+        files_description.setWordWrap(True)
+        files_info.addWidget(files_description)
+        self.fiercyzombi_folder_label = QLabel("Папка появится при первом открытии или установке сборки.")
+        self.fiercyzombi_folder_label.setObjectName("Muted")
+        self.fiercyzombi_folder_label.setWordWrap(True)
+        files_info.addWidget(self.fiercyzombi_folder_label)
+        files_row.addLayout(files_info, 1)
+        open_folder = self._button("📁  Открыть папку сборки", primary=True)
+        open_folder.setMinimumHeight(44)
+        open_folder.clicked.connect(self.open_fiercyzombi_folder)
+        files_row.addWidget(open_folder, 0, Qt.AlignVCenter)
+        layout.addWidget(files_card)
+
+        settings_note = QLabel(
+            "Настройки игрока остаются локальными: обычный запуск не перезаписывает config и options.txt. "
+            "Кнопка «Сбросить настройки» возвращает только конфиги и скрипты к исходному состоянию."
         )
-        self.fiercyzombi_repo_hint.setObjectName("Muted")
-        self.fiercyzombi_repo_hint.setWordWrap(True)
-        repository_box.addWidget(self.fiercyzombi_repo_hint)
-        layout.addWidget(repository_card)
+        settings_note.setObjectName("Muted")
+        settings_note.setWordWrap(True)
+        layout.addWidget(settings_note)
         layout.addStretch(1)
         return scroll
 
@@ -1693,6 +1730,16 @@ class LauncherWindow(QMainWindow):
             return
         profile = self._fiercyzombi_profile()
         installed = bool(profile and profile.get("installed_version_id"))
+        if hasattr(self, "fiercyzombi_folder_label"):
+            if profile and profile.get("id"):
+                try:
+                    folder = self.profile_manager.instance_dir(str(profile["id"]))
+                    self.fiercyzombi_folder_label.setText(str(folder))
+                    self.fiercyzombi_folder_label.setToolTip(str(folder))
+                except Exception:
+                    self.fiercyzombi_folder_label.setText("Папка профиля ещё не создана.")
+            else:
+                self.fiercyzombi_folder_label.setText("Папка появится при первом открытии или установке сборки.")
         busy = bool(self.fiercyzombi_worker and self.fiercyzombi_worker.isRunning())
         self.fiercyzombi_play_button.setEnabled(installed and not busy)
         self.fiercyzombi_reset_button.setEnabled(installed and not busy)
@@ -1737,6 +1784,18 @@ class LauncherWindow(QMainWindow):
         self._refresh_profiles()
         self._refresh_installed_versions()
         return profile
+
+    def open_fiercyzombi_folder(self) -> None:
+        try:
+            profile = self._fiercyzombi_profile() or self._ensure_fiercyzombi_profile()
+            folder = self.profile_manager.instance_dir(str(profile["id"]))
+            self._open_folder(folder)
+            if hasattr(self, "fiercyzombi_folder_label"):
+                self.fiercyzombi_folder_label.setText(str(folder))
+                self.fiercyzombi_folder_label.setToolTip(str(folder))
+        except Exception as exc:
+            log.exception("Не удалось открыть папку FiercyZombi")
+            self._notify("Не удалось открыть папку сборки", str(exc), "error")
 
     def install_fiercyzombi(self) -> None:
         profile = self._fiercyzombi_profile()

@@ -320,7 +320,8 @@ QScrollArea#ModrinthDetailsScroll, QScrollArea#ModrinthGalleryScroll {{ backgrou
 QTextBrowser#ModrinthProjectBody {{ background: {window_fill}; color: {p['text']}; border: 0; padding: 10px 12px; selection-background-color: {p['selection']}; }}
 QLabel#SectionTitle {{ color: {p['accent2']}; font-size: 13pt; font-weight: 900; padding: 4px 0; }}
 QFrame#ActionGroup {{ background: {panel_alt_bg}; border: 1px solid {p['border']}; border-radius: {r_card}px; }}
-QFrame#ActivityDrawer {{ background: {panel_bg}; border: 1px solid {p['accent']}; border-radius: 18px; }}
+QFrame#ActivityDrawer {{ background: {p['panel']}; border: 1px solid {p['border']}; border-radius: 18px; }}
+QFrame#FiercyZombiCard, QFrame#FiercyFilesCard {{ background: {p['panel']}; border: 1px solid {p['border']}; border-radius: {r_card}px; }}
 QLabel#ActivityTitle {{ color: {p['text']}; font-size: 15pt; font-weight: 900; }}
 QPushButton#ActivityTab {{ color: {p['muted']}; background: {panel_alt_bg}; border: 1px solid {p['border']}; border-radius: 10px; padding: 8px 10px; font-weight: 800; }}
 QPushButton#ActivityTab:checked {{ color: {p['button_text']}; background: {button_bg}; border-color: {p['accent2']}; }}

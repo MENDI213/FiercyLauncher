@@ -235,7 +235,10 @@ class SplashScreen(QWidget):
         # Frameless custom titlebar removes the white Windows caption while
         # retaining move/minimize/maximize/close controls inside the app theme.
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        # Keep the update/startup window fully opaque. Translucent child painting
+        # exposed the background image through the progress dialog on Windows.
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setAutoFillBackground(True)
         self.setWindowModality(Qt.NonModal)
         self.setAttribute(Qt.WA_QuitOnClose, False)
         self.setObjectName("SplashDialog")
