@@ -1305,15 +1305,13 @@ class LaunchWorker(QThread):
                     "Параметры -Xms и -Xmx задаются ползунком памяти. Удали их из дополнительных JVM-аргументов.")
             jvm_args.extend(custom)
 
-            # ── FIX 401: отключаем запрос profile key pair через authlib-injector ──
-            # Без него клиент в офлайн-режиме (или с недействительным токеном)
-            # стучится в api.minecraftservices.com и получает 401.
             try:
                 from authlib_support import ensure_authlib_injector, authlib_jvm_arguments
-                authlib_jar = ensure_authlib_injector(self.game_root)
-                jvm_args.extend(authlib_jvm_arguments(authlib_jar))
-            except Exception as authlib_error:
-                log.warning("authlib-injector не подготовлен, запуск без него: %s", authlib_error)
+                jar = ensure_authlib_injector(self.game_root)
+                jvm_args.extend(authlib_jvm_arguments(jar, auth_server="https://littleskin.cn"))
+                log.info("authlib-injector добавлен: %s", jar)
+            except Exception as e:
+                log.error("authlib-injector НЕ добавлен: %s", e)
 
             # java.exe opens a console on Windows even when its parent is a GUI app.
             # Prefer the sibling javaw.exe for the actual game process.
@@ -1344,16 +1342,21 @@ class LaunchWorker(QThread):
                 startup_info = subprocess.STARTUPINFO()
                 startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 startup_info.wShowWindow = subprocess.SW_HIDE
-            game_process = subprocess.Popen(
-                command,
-                cwd=str(self.instance_dir),
-                creationflags=creation_flags,
-                startupinfo=startup_info,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.STDOUT,
-                close_fds=(os.name != "nt"),
-            )
+            java_log_path = self.instance_dir / "java_crash.log"
+            java_log = open(java_log_path, "wb")
+            try:
+                game_process = subprocess.Popen(
+                    command,
+                    cwd=str(self.instance_dir),
+                    creationflags=creation_flags,
+                    startupinfo=startup_info,
+                    stdin=subprocess.DEVNULL,
+                    stdout=java_log,
+                    stderr=subprocess.STDOUT,
+                    close_fds=(os.name != "nt"),
+                )
+            finally:
+                java_log.close()
             log.info("Minecraft стартовал: pid=%s version=%s sharedRoot=%s gameDir=%s java=%s ram=%sG",
                      game_process.pid, self.version_id, self.game_root, self.instance_dir, launch_java, ram)
             self.game_process_started.emit(int(game_process.pid))
