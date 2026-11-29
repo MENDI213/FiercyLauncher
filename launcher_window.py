@@ -47,10 +47,13 @@ from secure_archive import validate_zip, safe_extract_zip
 from instance_import import LocalVersionImportWorker
 from storage_worker import StorageMigrationWorker
 from version_metadata import read_version_metadata
+from neoforge_support import find_installed_neoforge_version
 from discord_presence import DiscordPresenceManager
 from modrinth_ui import ModrinthCatalogWidget, ModrinthProjectDetailsDialog
 from activity_drawer import ActivityDrawer
 from download_control import DownloadRateLimiter, DownloadTaskControl
+from fiercy_pack import (FiercyPackSyncWorker, PACK_DEFAULT_MINECRAFT, PACK_DEFAULT_LOADER,
+                         PACK_DEFAULT_LOADER_VERSION, PACK_REPOSITORY_URL, PACK_ID, PACK_NAME)
 
 log = logging.getLogger("fiercy.ui")
 ROOT = Path(__file__).resolve().parent
@@ -305,6 +308,12 @@ class LauncherWindow(QMainWindow):
         self._local_import_profile_id = None
         self._modpack_profile_id = None
         self._mod_install_profile_id = None
+        self.fiercyzombi_worker = None
+        self.fiercyzombi_task_id = ""
+        self.fiercyzombi_profile_id = ""
+        self._fiercyzombi_launch_after_sync = None
+        self._fiercyzombi_reset_active = False
+        self._fiercyzombi_status_message = ""
         self._settings_dirty = False
         self._settings_committed = None
         self._settings_tracking_ready = False
@@ -1554,12 +1563,440 @@ class LauncherWindow(QMainWindow):
 
 
     def _build_fiercycity_page(self):
-        # Этот раздел намеренно оставлен пустым: текст и блоки FiercyCity
-        # пользователь добавит самостоятельно, когда будет готов серверный каталог.
         scroll, layout = self._scroll_page()
-        layout.addWidget(QWidget())
+        layout.addWidget(self._heading(
+            "FIERCY NETWORK", "FiercyCity",
+            "Официальные сборки и игровые проекты Fiercy. Установка, проверка и запуск — в одном месте."
+        ))
+
+        pack_card = self._card_widget(hero=True)
+        pack_card.setObjectName("FiercyZombiCard")
+        pack_row = QHBoxLayout(pack_card)
+        pack_row.setContentsMargins(24, 22, 24, 22)
+        pack_row.setSpacing(20)
+
+        emblem = QLabel("FZ")
+        emblem.setObjectName("FiercyZombiEmblem")
+        emblem.setAlignment(Qt.AlignCenter)
+        emblem.setFixedSize(112, 112)
+        emblem.setStyleSheet(
+            "QLabel#FiercyZombiEmblem { color:#fff; font-size:32px; font-weight:900; "
+            "border-radius:22px; border:1px solid rgba(255,255,255,55); "
+            "background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #7d2939, stop:0.52 #d44c55, stop:1 #ef9b55); }"
+        )
+        pack_row.addWidget(emblem, 0, Qt.AlignTop)
+
+        info = QVBoxLayout()
+        info.setSpacing(8)
+        title_row = QHBoxLayout()
+        title = QLabel("FiercyZombi")
+        title.setObjectName("HeroTitle")
+        title_row.addWidget(title)
+        official = QLabel("ОФИЦИАЛЬНАЯ СБОРКА")
+        official.setObjectName("Pill")
+        title_row.addWidget(official, 0, Qt.AlignVCenter)
+        title_row.addStretch(1)
+        info.addLayout(title_row)
+
+        description = QLabel(
+            "Зомби-апокалипсис для Minecraft: оружие TACZ, модифицированный мир, "
+            "ресурспаки и шейдеры. Лаунчер установит точную версию NeoForge и один раз "
+            "скачает файлы сборки с проверкой SHA-256. После этого пользовательские "
+            "настройки остаются локальными."
+        )
+        description.setObjectName("HeroCopy")
+        description.setWordWrap(True)
+        description.setMinimumWidth(0)
+        info.addWidget(description)
+
+        meta = QHBoxLayout()
+        for label_text in ("MINECRAFT 1.21.1", "NEOFORGE", "JAVA 21", "ONE-TIME DOWNLOAD"):
+            badge = QLabel(label_text)
+            badge.setObjectName("StatusText")
+            badge.setStyleSheet(
+                "QLabel { padding:5px 9px; border-radius:9px; background:rgba(255,255,255,10); "
+                "border:1px solid rgba(255,255,255,20); font-weight:700; }"
+            )
+            meta.addWidget(badge)
+        meta.addStretch(1)
+        info.addLayout(meta)
+
+        self.fiercyzombi_status = QLabel("Сборка ещё не установлена. Нажми «Установить FiercyZombi».")
+        self.fiercyzombi_status.setObjectName("StatusText")
+        self.fiercyzombi_status.setWordWrap(True)
+        info.addWidget(self.fiercyzombi_status)
+        self.fiercyzombi_progress = QProgressBar()
+        self.fiercyzombi_progress.setRange(0, 100)
+        self.fiercyzombi_progress.setValue(0)
+        self.fiercyzombi_progress.hide()
+        info.addWidget(self.fiercyzombi_progress)
+
+        actions = QHBoxLayout()
+        self.fiercyzombi_install_button = self._button("↓  УСТАНОВИТЬ FIERCYZOMBI", primary=True)
+        self.fiercyzombi_install_button.setMinimumHeight(46)
+        self.fiercyzombi_install_button.clicked.connect(self.install_fiercyzombi)
+        actions.addWidget(self.fiercyzombi_install_button)
+        self.fiercyzombi_play_button = self._button("▶  ИГРАТЬ", primary=True)
+        self.fiercyzombi_play_button.setMinimumHeight(46)
+        self.fiercyzombi_play_button.setEnabled(False)
+        self.fiercyzombi_play_button.clicked.connect(self.play_fiercyzombi)
+        actions.addWidget(self.fiercyzombi_play_button)
+        self.fiercyzombi_reset_button = self._button("СБРОСИТЬ НАСТРОЙКИ", danger=True)
+        self.fiercyzombi_reset_button.setMinimumHeight(46)
+        self.fiercyzombi_reset_button.setEnabled(False)
+        self.fiercyzombi_reset_button.setToolTip(
+            "Вернуть config, defaultconfigs, kubejs и options.txt к файлам из GitHub. "
+            "Моды, ресурспаки и сохранения не затрагиваются."
+        )
+        self.fiercyzombi_reset_button.clicked.connect(self.reset_fiercyzombi_settings)
+        actions.addWidget(self.fiercyzombi_reset_button)
+        self.fiercyzombi_cancel_button = self._button("Отмена", danger=True)
+        self.fiercyzombi_cancel_button.setMinimumHeight(46)
+        self.fiercyzombi_cancel_button.hide()
+        self.fiercyzombi_cancel_button.clicked.connect(self.cancel_fiercyzombi)
+        actions.addWidget(self.fiercyzombi_cancel_button)
+        actions.addStretch(1)
+        info.addLayout(actions)
+        pack_row.addLayout(info, 1)
+        layout.addWidget(pack_card)
+
+        repository_card, repository_box = self._section_card(
+            "Репозиторий сборки",
+            "Файлы сборки скачиваются один раз при первой установке. Во время обычного запуска "
+            "лаунчер не сверяет и не заменяет их, поэтому пользовательские настройки остаются локальными."
+        )
+        repo_link = self._button("Открыть MENDI213/FiercyZombi")
+        repo_link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(PACK_REPOSITORY_URL)))
+        repository_box.addWidget(repo_link, 0, Qt.AlignLeft)
+        self.fiercyzombi_repo_hint = QLabel(
+            "Добавляй config/, defaultconfigs/, kubejs/ и options.txt в репозиторий. "
+            "Кнопка «Сбросить настройки» восстановит только эти файлы, не меняя моды и ресурсы. "
+            "Обновлённый генератор манифеста лежит в FiercyZombi_GitHub_Update."
+        )
+        self.fiercyzombi_repo_hint.setObjectName("Muted")
+        self.fiercyzombi_repo_hint.setWordWrap(True)
+        repository_box.addWidget(self.fiercyzombi_repo_hint)
+        layout.addWidget(repository_card)
         layout.addStretch(1)
         return scroll
+
+    # -------------------------- FiercyZombi GitHub pack --------------------------
+    def _fiercyzombi_profile(self) -> dict:
+        for profile in self.profile_manager.all():
+            if str(profile.get("kind", "")) == PACK_ID or (
+                    str(profile.get("modpack_source", "")).casefold() == "github:fiercyzombi"):
+                return profile
+        return {}
+
+    def _refresh_fiercyzombi_card(self) -> None:
+        if not hasattr(self, "fiercyzombi_status"):
+            return
+        profile = self._fiercyzombi_profile()
+        installed = bool(profile and profile.get("installed_version_id"))
+        busy = bool(self.fiercyzombi_worker and self.fiercyzombi_worker.isRunning())
+        self.fiercyzombi_play_button.setEnabled(installed and not busy)
+        self.fiercyzombi_reset_button.setEnabled(installed and not busy)
+        self.fiercyzombi_install_button.setEnabled(not installed and not busy)
+        self.fiercyzombi_cancel_button.setVisible(busy)
+        if busy:
+            self.fiercyzombi_install_button.setText(
+                "СБРОС НАСТРОЕК…" if self._fiercyzombi_reset_active else "ПЕРВАЯ УСТАНОВКА…"
+            )
+            return
+        if installed:
+            self.fiercyzombi_install_button.setText("✓  СБОРКА УСТАНОВЛЕНА")
+            self.fiercyzombi_status.setText(self._fiercyzombi_status_message or (
+                f"Установлена · {profile.get('minecraft_version', PACK_DEFAULT_MINECRAFT)} · "
+                f"NeoForge {profile.get('loader_version', PACK_DEFAULT_LOADER_VERSION)} · "
+                f"папка: instances/{profile.get('instance_folder', PACK_NAME)}"
+            ))
+        else:
+            self.fiercyzombi_install_button.setText("↓  УСТАНОВИТЬ FIERCYZOMBI")
+            self._fiercyzombi_status_message = ""
+            self.fiercyzombi_status.setText("Сборка ещё не установлена. Нажми «Установить FiercyZombi».")
+
+    def _ensure_fiercyzombi_profile(self) -> dict:
+        profile = self._fiercyzombi_profile()
+        if profile:
+            return profile
+        profile = self.profile_manager.create(
+            PACK_NAME,
+            description="Официальная сборка FiercyZombi · Minecraft 1.21.1 NeoForge",
+            kind=PACK_ID,
+            minecraft_version=PACK_DEFAULT_MINECRAFT,
+            loader=PACK_DEFAULT_LOADER,
+            loader_version=PACK_DEFAULT_LOADER_VERSION,
+            storage_root="shared",
+            modpack_source="github:FiercyZombi",
+            modpack_name=PACK_NAME,
+        )
+        self.active_profile_id = str(profile["id"])
+        self.catalog_profile_id = str(profile["id"])
+        self.settings.setValue("profiles/active", self.active_profile_id)
+        self.settings.sync()
+        self._refresh_profiles()
+        self._refresh_installed_versions()
+        return profile
+
+    def install_fiercyzombi(self) -> None:
+        profile = self._fiercyzombi_profile()
+        if profile and profile.get("installed_version_id"):
+            self._notify(
+                "FiercyZombi уже установлена",
+                "Файлы сборки устанавливаются один раз и больше не перезаписываются. "
+                "Для возврата стандартных параметров используй «Сбросить настройки».",
+                "info", 7000,
+            )
+            return
+        self._start_fiercyzombi_sync(ensure_runtime=True)
+
+    def check_fiercyzombi(self) -> None:
+        # Kept for compatibility with any older signal wiring.
+        self.reset_fiercyzombi_settings()
+
+    def reset_fiercyzombi_settings(self) -> None:
+        profile = self._fiercyzombi_profile()
+        if not profile or not profile.get("installed_version_id"):
+            self._notify("Сборка ещё не установлена", "Сначала установи FiercyZombi.", "warning")
+            return
+        answer = QMessageBox.question(
+            self,
+            "Сброс настроек FiercyZombi",
+            "Восстановить стандартные файлы настроек из GitHub?\n\n"
+            "Будут заменены только файлы из config/, defaultconfigs/, kubejs/ и options.txt. "
+            "Моды, TACZ-паки, ресурспаки, шейдеры, миры и сохранения не затрагиваются.\n\n"
+            "Текущие изменения внутри этих файлов будут потеряны.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self._fiercyzombi_status_message = ""
+        self._start_fiercyzombi_sync(profile, ensure_runtime=False, reset_settings=True)
+
+    def play_fiercyzombi(self) -> None:
+        profile = self._fiercyzombi_profile()
+        if not profile or not profile.get("installed_version_id"):
+            self._notify("FiercyZombi ещё не установлена", "Сначала установи сборку.", "warning")
+            return
+        if self.maintenance_mode or self.minimum_version_block:
+            self._notify("Запуск временно недоступен", self._policy_message(), "warning", 6500)
+            return
+        account = self._build_launch_account()
+        if account:
+            self._launch_fiercyzombi_profile(profile, account, self.fiercyzombi_play_button)
+
+    def _launch_fiercyzombi_profile(self, profile: dict, account: dict, button: QPushButton) -> None:
+        """Launch an installed pack directly; repair the pinned runtime only when needed."""
+        installed_id = str(profile.get("installed_version_id") or "").strip()
+        installed_loader = str(profile.get("loader_version") or "").strip()
+        version_json = self.game_root / "versions" / installed_id / f"{installed_id}.json"
+        expected_id = f"neoforge-{PACK_DEFAULT_LOADER_VERSION}"
+        runtime_valid = False
+        try:
+            actual_id = find_installed_neoforge_version(
+                self.game_root, PACK_DEFAULT_MINECRAFT, PACK_DEFAULT_LOADER_VERSION
+            )
+            runtime_valid = actual_id == expected_id
+        except Exception as exc:
+            log.warning("FiercyZombi NeoForge runtime needs repair before launch: %s", exc)
+
+        # A normal launch never touches GitHub pack files. This repair path is
+        # only entered for a missing/old/corrupt NeoForge runtime; the one-time
+        # installer migrates the old registry and preserves player-edited files.
+        if (not installed_id or not version_json.is_file()
+                or installed_loader != PACK_DEFAULT_LOADER_VERSION
+                or installed_id != expected_id or not runtime_valid):
+            self._start_fiercyzombi_sync(
+                profile, launch_after=(account, button),
+                ensure_runtime=True, existing_install=True,
+            )
+            return
+        self._start_launch(
+            installed_id, self.game_root,
+            self.profile_manager.instance_dir(str(profile["id"])), account, button,
+        )
+
+    def _start_fiercyzombi_sync(self, profile: dict | None = None, launch_after=None,
+                                ensure_runtime: bool = True, existing_install: bool | None = None,
+                                reset_settings: bool = False) -> None:
+        if self.fiercyzombi_worker and self.fiercyzombi_worker.isRunning():
+            self._notify("FiercyZombi уже обрабатывается", "Дождись завершения текущей операции.", "info")
+            return
+        try:
+            profile = profile or self._ensure_fiercyzombi_profile()
+            profile_id = str(profile["id"])
+            instance_dir = self.profile_manager.instance_dir(profile_id)
+            control = DownloadTaskControl()
+            task_id = "fiercyzombi-" + uuid.uuid4().hex
+            if existing_install is None:
+                existing_install = bool(profile.get("installed_version_id"))
+            worker = FiercyPackSyncWorker(
+                self.game_root, instance_dir,
+                str(self.settings.value("game/java_path", "")),
+                self.settings.value("game/auto_java", True, type=bool),
+                download_control=control,
+                # The shared launcher cap was throttling each modpack file
+                # (and split its small 1 MB/s budget across concurrent files).
+                # FiercyZombi uses one file at a time at full available speed.
+                rate_limiter=None,
+                ensure_runtime=False if reset_settings else ensure_runtime,
+                existing_install=bool(existing_install),
+                reset_settings=reset_settings,
+                parent=self,
+            )
+            self.fiercyzombi_worker = worker
+            self.fiercyzombi_profile_id = profile_id
+            self.fiercyzombi_task_id = task_id
+            self._fiercyzombi_launch_after_sync = launch_after
+            self._fiercyzombi_reset_active = bool(reset_settings)
+            self._fiercyzombi_status_message = ""
+            self._register_download_task(
+                task_id,
+                "FiercyZombi · сброс настроек" if reset_settings else "FiercyZombi · первая установка",
+                ("Восстановление config/defaultconfigs/kubejs/options.txt; моды не меняются."
+                 if reset_settings else "Minecraft 1.21.1 · NeoForge · одноразовая установка файлов"),
+                control=control, worker=worker, state="downloading",
+            )
+            worker.progress.connect(self._fiercyzombi_progress)
+            worker.completed.connect(self._fiercyzombi_completed)
+            worker.failed.connect(self._fiercyzombi_failed)
+            worker.cancelled.connect(self._fiercyzombi_cancelled)
+            worker.finished.connect(self._fiercyzombi_worker_finished)
+            self._retain_worker(worker)
+            self.fiercyzombi_progress.setValue(0)
+            self.fiercyzombi_progress.show()
+            self.fiercyzombi_status.setText(
+                "Загрузка исходных настроек из GitHub…" if reset_settings
+                else "Подключение к GitHub · первая установка сборки…"
+            )
+            self._set_status("сброс настроек FiercyZombi" if reset_settings else "установка FiercyZombi")
+            worker.start()
+            self._refresh_fiercyzombi_card()
+        except Exception as exc:
+            log.exception("Не удалось подготовить FiercyZombi")
+            self._notify("Не удалось подготовить FiercyZombi", str(exc), "error", 8000)
+
+    def _fiercyzombi_progress(self, percent: int, message: str) -> None:
+        if percent >= 0:
+            self.fiercyzombi_progress.setValue(percent)
+        self.fiercyzombi_status.setText(str(message)[:300])
+        if self.fiercyzombi_task_id:
+            self._update_download_task(
+                self.fiercyzombi_task_id,
+                state="downloading",
+                progress=max(-1, int(percent)),
+                details=str(message)[:260],
+                speed_label=(re.search(r"([0-9.,]+)\s*МБ/с", str(message)).group(1) + " МБ/с"
+                             if re.search(r"([0-9.,]+)\s*МБ/с", str(message)) else ""),
+            )
+
+    def _fiercyzombi_completed(self, result: dict) -> None:
+        profile_id = self.fiercyzombi_profile_id
+        try:
+            profile = self.profile_manager.get(profile_id)
+            if profile and not result.get("settings_reset"):
+                update_values = {"modpack_name": PACK_NAME}
+                if result.get("loader_version"):
+                    update_values["loader_version"] = str(result["loader_version"])
+                if result.get("installed_version_id"):
+                    update_values["installed_version_id"] = str(result["installed_version_id"])
+                self.profile_manager.update(profile_id, **update_values)
+            if self.fiercyzombi_task_id:
+                self._update_download_task(
+                    self.fiercyzombi_task_id, state="completed", progress=100,
+                    details=(f"Настроек восстановлено: {result.get('settings_files_reset', 0)}"
+                             if result.get("settings_reset") else
+                             (f"Файлов: {result.get('files_total', 0)} · скачано: {result.get('files_downloaded', 0)} · "
+                              f"уже установлено/сохранено: {result.get('files_unchanged', 0)}")), speed_label="",
+                )
+            self._refresh_profiles()
+            self._refresh_installed_versions()
+            self.fiercyzombi_progress.setValue(100)
+            self.fiercyzombi_progress.hide()
+            if result.get("settings_reset"):
+                self._fiercyzombi_status_message = (
+                    f"Настройки восстановлены · файлов: {result.get('settings_files_reset', 0)}. "
+                    "Моды и игровые ресурсы не менялись."
+                )
+                self.fiercyzombi_status.setText(self._fiercyzombi_status_message)
+            else:
+                self._fiercyzombi_status_message = (
+                    f"Установлено · {result.get('pack', {}).get('version', '?')} · "
+                    f"файлов: {result.get('files_total', 0)} · скачано: {result.get('files_downloaded', 0)} · "
+                    f"сохранено: {result.get('files_preserved', 0)}"
+                )
+                self.fiercyzombi_status.setText(self._fiercyzombi_status_message)
+            if result.get("settings_reset"):
+                self._notify("Настройки FiercyZombi сброшены",
+                             f"Восстановлено файлов: {result.get('settings_files_reset', 0)}. "
+                             "Моды, ресурспаки и сохранения не тронуты.", "success")
+            elif result.get("manifest_stale"):
+                self._notify("FiercyZombi проверена по кэшированному манифесту",
+                             str(result.get("manifest_warning") or "GitHub временно недоступен."),
+                             "warning", 8000)
+            else:
+                self._notify("FiercyZombi готова",
+                             f"Файлов в сборке: {result.get('files_total', 0)}. "
+                             f"Скачано при установке: {result.get('files_downloaded', 0)}. "
+                             "Последующие запуски не перезаписывают файлы.",
+                             "success")
+            launch_after = self._fiercyzombi_launch_after_sync
+            if launch_after and profile:
+                account, button = launch_after
+                self._start_launch(
+                    str(result.get("installed_version_id") or profile.get("installed_version_id")),
+                    self.game_root,
+                    self.profile_manager.instance_dir(profile_id),
+                    account, button,
+                )
+        except Exception as exc:
+            log.exception("Не удалось завершить синхронизацию FiercyZombi")
+            self._notify("Ошибка подготовки FiercyZombi", str(exc), "error", 8000)
+        finally:
+            self.fiercyzombi_task_id = ""
+            self.fiercyzombi_profile_id = ""
+            self._fiercyzombi_launch_after_sync = None
+            self._fiercyzombi_reset_active = False
+            self.fiercyzombi_progress.hide()
+            self._refresh_fiercyzombi_card()
+
+    def _fiercyzombi_failed(self, message: str) -> None:
+        if self.fiercyzombi_task_id:
+            self._update_download_task(self.fiercyzombi_task_id, state="failed", details=str(message)[:260], speed_label="")
+        self._fiercyzombi_status_message = "Последняя операция завершилась ошибкой. Подробности в уведомлениях и логах."
+        self.fiercyzombi_status.setText(self._fiercyzombi_status_message)
+        self.fiercyzombi_progress.hide()
+        self._notify("Ошибка FiercyZombi", str(message), "error", 9000)
+        self.fiercyzombi_task_id = ""
+        self.fiercyzombi_profile_id = ""
+        self._fiercyzombi_launch_after_sync = None
+        self._fiercyzombi_reset_active = False
+        self._refresh_fiercyzombi_card()
+
+    def _fiercyzombi_cancelled(self) -> None:
+        if self.fiercyzombi_task_id:
+            self._update_download_task(self.fiercyzombi_task_id, state="cancelled", details="Операция отменена пользователем.", speed_label="")
+        self._fiercyzombi_status_message = "Операция отменена. Незавершённые временные файлы удалены."
+        self.fiercyzombi_status.setText(self._fiercyzombi_status_message)
+        self.fiercyzombi_progress.hide()
+        self.fiercyzombi_task_id = ""
+        self.fiercyzombi_profile_id = ""
+        self._fiercyzombi_launch_after_sync = None
+        self._fiercyzombi_reset_active = False
+        self._refresh_fiercyzombi_card()
+
+    def cancel_fiercyzombi(self) -> None:
+        if self.fiercyzombi_worker and self.fiercyzombi_worker.isRunning():
+            self.fiercyzombi_worker.cancel()
+            if self.fiercyzombi_task_id:
+                self._update_download_task(self.fiercyzombi_task_id, state="cancelling", details="Отменяем операцию…")
+
+    def _fiercyzombi_worker_finished(self) -> None:
+        worker = self.sender()
+        if worker is self.fiercyzombi_worker:
+            self.fiercyzombi_worker = None
+        self._refresh_fiercyzombi_card()
 
     def _build_updates_page(self):
         scroll, layout = self._scroll_page()
@@ -2535,6 +2972,9 @@ class LauncherWindow(QMainWindow):
             if not version_id:
                 self._notify("Сборка ещё не установлена", "Открой «Моды и сборки» → «Мои сборки» и установи её.", "warning")
                 return
+            if str(profile.get("kind", "")) == PACK_ID:
+                self._launch_fiercyzombi_profile(profile, account, self.play_button)
+                return
             self._start_launch(version_id, self._profile_game_root_for(profile),
                                self.profile_manager.instance_dir(profile_id), account, self.play_button)
         else:
@@ -2556,6 +2996,9 @@ class LauncherWindow(QMainWindow):
             return
         account = self._build_launch_account()
         if account:
+            if str(profile.get("kind", "")) == PACK_ID:
+                self._launch_fiercyzombi_profile(profile, account, self.play_profile_button)
+                return
             self._start_launch(version_id, self._profile_game_root(), self._instance_dir(), account,
                                self.play_profile_button)
 
@@ -2845,6 +3288,8 @@ class LauncherWindow(QMainWindow):
                 self.profile_tabs.setCurrentIndex(0)
         if hasattr(self, "profile_mod_list"):
             self._refresh_mod_list()
+        if hasattr(self, "fiercyzombi_status"):
+            self._refresh_fiercyzombi_card()
 
     def _profile_page_combo_changed(self, index: int):
         if index < 0:

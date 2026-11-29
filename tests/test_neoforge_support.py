@@ -1,4 +1,5 @@
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,9 @@ from neoforge_support import (
     neoforge_bmclapi_list_url,
     neoforge_bmclapi_installer_url,
     extract_neoforge_versions,
+    maven_artifact_path,
+    neoforge_mirror_url,
+    extract_neoforge_installer_libraries,
 )
 
 
@@ -118,3 +122,90 @@ def test_bmclapi_neoforge_list_extracts_only_matching_minecraft_version():
         {"rawVersion": "21.1.269-beta", "version": "21.1.269-beta", "mcversion": "1.21.1"},
     ])
     assert extract_neoforge_versions(payload, "1.21.1") == ["21.1.268"]
+
+
+def test_maven_artifact_path_matches_legacy_installer_layout():
+    assert maven_artifact_path("net.neoforged:neoforge:21.1.268:universal") == (
+        "net/neoforged/neoforge/21.1.268/neoforge-21.1.268-universal.jar"
+    )
+    assert maven_artifact_path("net.neoforged:neoform:1.21.1-20240808.144430@zip") == (
+        "net/neoforged/neoform/1.21.1-20240808.144430/neoform-1.21.1-20240808.144430.zip"
+    )
+    assert maven_artifact_path("net.example:sample:1.2.3:all@zip") == (
+        "net/example/sample/1.2.3/sample-1.2.3-all.zip"
+    )
+
+
+def test_maven_artifact_path_rejects_traversal():
+    import pytest
+    with pytest.raises(ValueError):
+        maven_artifact_path("net..evil:payload:1.0")
+
+
+def test_neoforge_and_forge_maven_urls_rewrite_to_bmclapi_layout():
+    assert neoforge_mirror_url(
+        "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268.jar"
+    ) == (
+        "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/21.1.268/neoforge-21.1.268.jar"
+    )
+    assert neoforge_mirror_url(
+        "https://maven.minecraftforge.net/net/minecraftforge/forge/1.21.1-52.1.2/forge-1.21.1-52.1.2-installer.jar"
+    ) == (
+        "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/1.21.1-52.1.2/forge-1.21.1-52.1.2-installer.jar"
+    )
+    assert neoforge_mirror_url("https://repo.maven.apache.org/maven2/org/example/a.jar") is None
+
+
+def test_extract_neoforge_installer_libraries_from_embedded_json(tmp_path: Path):
+    installer = tmp_path / "sample-installer.jar"
+    profile = {
+        "spec": 1,
+        "json": "/version.json",
+        "libraries": [{
+            "name": "net.neoforged.installertools:installertools:2.1.2",
+            "downloads": {"artifact": {
+                "url": "https://maven.neoforged.net/releases/net/neoforged/installertools/installertools/2.1.2/installertools-2.1.2.jar",
+                "sha1": "a" * 40, "size": 1234
+            }}
+        }],
+    }
+    version = {
+        "id": "neoforge-21.1.268",
+        "libraries": [{
+            "name": "net.neoforged:neoforge:21.1.268:universal",
+            "downloads": {"artifact": {
+                "url": "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-universal.jar",
+                "sha1": "b" * 40, "size": 5678
+            }}
+        }]
+    }
+    with zipfile.ZipFile(installer, "w") as archive:
+        archive.writestr("install_profile.json", json.dumps(profile))
+        archive.writestr("version.json", json.dumps(version))
+    entries = extract_neoforge_installer_libraries(installer)
+    assert len(entries) == 2
+    by_name = {item["name"]: item for item in entries}
+    assert by_name["net.neoforged.installertools:installertools:2.1.2"]["path"] == (
+        "net/neoforged/installertools/installertools/2.1.2/installertools-2.1.2.jar"
+    )
+    assert by_name["net.neoforged:neoforge:21.1.268:universal"]["sha1"] == "b" * 40
+
+
+def test_neoforge_prefetch_refuses_mirrorable_library_without_sha1(tmp_path: Path):
+    installer = tmp_path / "missing-sha-installer.jar"
+    profile = {
+        "spec": 1,
+        "json": "/version.json",
+        "libraries": [{
+            "name": "net.neoforged:neoforge:21.1.268:universal",
+            "downloads": {"artifact": {
+                "url": "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-universal.jar",
+                "size": 1234,
+            }},
+        }],
+    }
+    with zipfile.ZipFile(installer, "w") as archive:
+        archive.writestr("install_profile.json", json.dumps(profile))
+        archive.writestr("version.json", json.dumps({"id": "neoforge-21.1.268", "libraries": []}))
+    with pytest.raises(ValueError, match="не содержит SHA-1"):
+        extract_neoforge_installer_libraries(installer)

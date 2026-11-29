@@ -20,6 +20,7 @@ from update_download import DownloadCancelled
 from mod_service import _download_verified, _safe_filename
 from version import USER_AGENT
 from secure_archive import validate_zip, normalise_member_name
+from file_utils import safe_unlink
 
 log = logging.getLogger("fiercy.modpack")
 
@@ -216,16 +217,37 @@ class ModpackImportWorker(QThread):
                     log.warning("У модпака отсутствует ссылка для файла %s", relative)
                     continue
                 hashes = item.get("hashes", {})
-                url = str(downloads[0])
                 overall = 50 + int((number - 1) * 35 / total)
-                _download_verified(
-                    url, target, hashes, max_size=1024 * 1024 * 1024,
-                    cancel_event=self.cancel_event,
-                    download_control=self.download_control, rate_limiter=self.rate_limiter,
-                    progress=lambda message, n=number, t=total, base=overall: self.progress.emit(
-                        base, f"Файлы сборки {n}/{t} · {target.name}: {message}"
-                    ),
-                )
+                download_errors = []
+                downloaded = False
+                # Modrinth may provide several equivalent CDN URLs. A timeout on
+                # the first edge should not fail the whole pack import.
+                for url_index, raw_url in enumerate(downloads[:5], 1):
+                    url = str(raw_url).strip()
+                    if not url:
+                        continue
+                    try:
+                        _download_verified(
+                            url, target, hashes, max_size=1024 * 1024 * 1024,
+                            cancel_event=self.cancel_event,
+                            download_control=self.download_control, rate_limiter=self.rate_limiter,
+                            progress=lambda message, n=number, t=total, base=overall: self.progress.emit(
+                                base, f"Файлы сборки {n}/{t} · {target.name}: {message}"
+                            ),
+                        )
+                        downloaded = True
+                        break
+                    except DownloadCancelled:
+                        raise
+                    except Exception as exc:
+                        download_errors.append(str(exc))
+                        log.warning("Modrinth URL %s/%s failed for %s: %s",
+                                    url_index, min(5, len(downloads)), relative, exc)
+                if not downloaded:
+                    raise RuntimeError(
+                        f"Не удалось загрузить файл сборки {relative} ни по одной ссылке Modrinth. "
+                        + " | ".join(download_errors[-3:])
+                    )
                 self.progress.emit(50 + int(number * 35 / total), f"Загружен файл сборки: {number}/{total}")
             self._extract_overrides(archive, "overrides/")
 
@@ -303,4 +325,4 @@ class ModpackImportWorker(QThread):
                         os.close(fd)
                     except OSError:
                         pass
-                temp_target.unlink(missing_ok=True)
+                safe_unlink(temp_target, logger=log, description="временный файл overrides")

@@ -11,7 +11,6 @@ import time
 import tempfile
 import uuid
 import threading
-import time
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit, urljoin
 
@@ -19,6 +18,7 @@ import requests
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from update_download import DownloadCancelled
+from file_utils import close_file_descriptor, safe_unlink
 from version import USER_AGENT
 
 log = logging.getLogger("fiercy.mods")
@@ -112,85 +112,141 @@ def _download_verified(url: str, destination: Path, hashes: dict | None = None,
                        max_size: int = 500 * 1024 * 1024,
                        cancel_event: threading.Event | None = None,
                        progress=None, download_control=None, rate_limiter=None) -> Path:
+    """Download to a unique temporary file, verify hashes, then atomically replace.
+
+    Transient CDN timeouts are retried. Temporary-file cleanup is Windows-safe and
+    deliberately cannot mask the original timeout with WinError 32.
+    """
     parsed = urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("Мод должен загружаться по защищённой HTTPS-ссылке.")
     allowed = ("cdn.modrinth.com", "mediafilez.forgecdn.net", "edge.forgecdn.net", "curseforge.com")
     if not any(parsed.hostname == host or parsed.hostname.endswith("." + host) for host in allowed):
         raise ValueError(f"Неизвестный домен загрузки мода: {parsed.hostname}")
-    digesters = {}
+
+    expected_hashes = {}
     if isinstance(hashes, dict):
         for algorithm in ("sha512", "sha1", "sha256"):
-            expected = str(hashes.get(algorithm, "")).lower()
+            expected = str(hashes.get(algorithm, "")).strip().lower()
             if expected:
-                digesters[algorithm] = (hashlib.new(algorithm), expected)
+                expected_hashes[algorithm] = expected
+
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(prefix=".fiercy-download-", suffix=".part", dir=str(destination.parent))
-    temp = Path(temp_name)
-    written = 0
-    started = time.monotonic()
-    last_report = started
-    try:
-        if cancel_event is not None and cancel_event.is_set():
-            raise DownloadCancelled("Загрузка отменена пользователем.")
-        with _safe_modrinth_get(url, stream=True, timeout=(10, 90),
-                               headers={"User-Agent": USER_AGENT}) as response:
-            response.raise_for_status()
-            final = urlsplit(str(response.url))
-            final_host = (final.hostname or "").lower().rstrip(".")
-            if final.scheme != "https" or not any(final_host == d or final_host.endswith("." + d)
-                                                   for d in ("cdn.modrinth.com", "modrinth.com",
-                                                             "mediafilez.forgecdn.net", "edge.forgecdn.net",
-                                                             "curseforge.com")):
-                raise ValueError("Файл перенаправлен на недоверенный домен.")
-            total = int(response.headers.get("Content-Length", "0") or 0)
-            if total > max_size:
-                raise ValueError("Файл мода превышает лимит 500 МБ.")
-            with os.fdopen(fd, "wb") as output:
+    last_network_error = None
+
+    for attempt in range(1, 4):
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{destination.name}.fiercy-download-", suffix=".part",
+            dir=str(destination.parent),
+        )
+        temp = Path(temp_name)
+        written = 0
+        total = 0
+        started = time.monotonic()
+        last_report = started
+        digesters = {name: hashlib.new(name) for name in expected_hashes}
+        try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelled("Загрузка отменена пользователем.")
+            with _safe_modrinth_get(
+                url, stream=True, timeout=(12, 90),
+                headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+            ) as response:
+                response.raise_for_status()
+                final = urlsplit(str(response.url))
+                final_host = (final.hostname or "").lower().rstrip(".")
+                if final.scheme != "https" or not any(
+                    final_host == domain or final_host.endswith("." + domain)
+                    for domain in ("cdn.modrinth.com", "modrinth.com", "mediafilez.forgecdn.net",
+                                   "edge.forgecdn.net", "curseforge.com")
+                ):
+                    raise ValueError("Файл перенаправлен на недоверенный домен.")
+                total = int(response.headers.get("Content-Length", "0") or 0)
+                if total > max_size:
+                    raise ValueError("Файл мода превышает лимит 500 МБ.")
+                with os.fdopen(fd, "wb") as output:
+                    fd = -1
+                    for chunk in response.iter_content(256 * 1024):
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise DownloadCancelled("Загрузка отменена пользователем.")
+                        if not chunk:
+                            continue
+                        if download_control is not None:
+                            download_control.checkpoint(len(chunk), rate_limiter)
+                        written += len(chunk)
+                        if written > max_size:
+                            raise ValueError("Файл мода превышает лимит 500 МБ.")
+                        output.write(chunk)
+                        for digest in digesters.values():
+                            digest.update(chunk)
+                        now = time.monotonic()
+                        if progress and (now - last_report >= 0.2 or (total and written >= total)):
+                            speed = written / max(now - started, 0.001) / 1048576
+                            amount = (f"{written / 1048576:.1f}/{total / 1048576:.1f} МБ"
+                                      if total else f"{written / 1048576:.1f} МБ")
+                            pct_label = f"{int(written * 100 / total)}% · " if total else ""
+                            progress(f"{pct_label}{amount} · {speed:.2f} МБ/с")
+                            last_report = now
+
+            if total and written != total:
+                raise requests.exceptions.ChunkedEncodingError(
+                    f"Файл скачан не полностью: {written} из {total} байт."
+                )
+            if written == 0:
+                raise ValueError("Сервис вернул пустой файл мода.")
+            for algorithm, expected in expected_hashes.items():
+                if digesters[algorithm].hexdigest().lower() != expected:
+                    raise ValueError(f"Контрольная сумма {algorithm.upper()} не совпала для {destination.name}.")
+            if progress:
+                elapsed = max(time.monotonic() - started, 0.001)
+                amount = (f"{written / 1048576:.1f}/{total / 1048576:.1f} МБ"
+                          if total else f"{written / 1048576:.1f} МБ")
+                progress(f"100% · {amount} · {written / elapsed / 1048576:.2f} МБ/с")
+            os.replace(temp, destination)
+            return destination
+        except DownloadCancelled:
+            if fd >= 0:
+                close_file_descriptor(fd)
                 fd = -1
-                for chunk in response.iter_content(256 * 1024):
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise DownloadCancelled("Загрузка отменена пользователем.")
-                    if not chunk:
-                        continue
-                    if download_control is not None:
-                        download_control.checkpoint(len(chunk), rate_limiter)
-                    written += len(chunk)
-                    if written > max_size:
-                        raise ValueError("Файл мода превышает лимит 500 МБ.")
-                    output.write(chunk)
-                    for digest, _expected in digesters.values():
-                        digest.update(chunk)
-                    now = time.monotonic()
-                    if progress and (now - last_report >= 0.2 or (total and written >= total)):
-                        speed = written / max(now - started, 0.001) / 1048576
-                        amount = (f"{written / 1048576:.1f}/{total / 1048576:.1f} МБ"
-                                  if total else f"{written / 1048576:.1f} МБ")
-                        pct_label = f"{int(written * 100 / total)}% · " if total else ""
-                        progress(f"{pct_label}{amount} · {speed:.2f} МБ/с")
-                        last_report = now
-        if progress:
-            elapsed = max(time.monotonic() - started, 0.001)
-            amount = (f"{written / 1048576:.1f}/{total / 1048576:.1f} МБ"
-                      if total else f"{written / 1048576:.1f} МБ")
-            progress(f"100% · {amount} · {written / elapsed / 1048576:.2f} МБ/с")
-        for algorithm, (digest, expected) in digesters.items():
-            if digest.hexdigest().lower() != expected:
-                raise ValueError(f"Контрольная сумма {algorithm.upper()} не совпала для {destination.name}.")
-        if written == 0:
-            raise ValueError("Сервис вернул пустой файл мода.")
-        os.replace(temp, destination)
-        return destination
-    except Exception:
-        temp.unlink(missing_ok=True)
-        raise
-    finally:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+            safe_unlink(temp, logger=log, description="временный файл загрузки мода")
+            raise
+        except requests.exceptions.RequestException as exc:
+            last_network_error = exc
+            if fd >= 0:
+                close_file_descriptor(fd)
+                fd = -1
+            safe_unlink(temp, logger=log, description="временный файл загрузки мода")
+            if attempt >= 3:
+                raise
+            message = f"Связь с CDN прервалась. Повторяем загрузку ({attempt + 1}/3)…"
+            if progress:
+                progress(message)
+            log.warning("Mod file download attempt %s/3 failed for %s: %s", attempt, destination.name, exc)
+            delay = 1.0 * attempt
+            if cancel_event is not None:
+                if cancel_event.wait(delay):
+                    raise DownloadCancelled("Загрузка отменена пользователем.")
+            else:
+                time.sleep(delay)
+        except Exception as exc:
+            if fd >= 0:
+                close_file_descriptor(fd)
+                fd = -1
+            removed = safe_unlink(temp, logger=log, description="временный файл загрузки мода")
+            if not removed and hasattr(exc, "add_note"):
+                exc.add_note(f"Временный файл не удалось удалить из-за блокировки Windows: {temp}")
+            raise
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    if last_network_error is not None:
+        raise last_network_error
+    raise RuntimeError(f"Не удалось загрузить файл мода: {destination.name}")
 
 
 class ModrinthSearchWorker(QThread):
@@ -488,7 +544,7 @@ class ModrinthInstallWorker(QThread):
                                        rate_limiter=self.rate_limiter)
             return [str(saved)]
         except Exception:
-            target.unlink(missing_ok=True)
+            safe_unlink(target, logger=log, description="резервный файл установки мода")
             raise
 
     def run(self):

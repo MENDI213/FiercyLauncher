@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import re
@@ -20,6 +21,7 @@ import time
 import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 from typing import Any
@@ -28,6 +30,7 @@ import minecraft_launcher_lib as mll
 import psutil
 from PyQt5.QtCore import QThread, pyqtSignal
 from update_download import DownloadCancelled
+from file_utils import close_file_descriptor, safe_unlink
 
 from version import LAUNCHER_NAME, LAUNCHER_VERSION
 from version_metadata import read_version_metadata
@@ -36,6 +39,7 @@ from neoforge_support import (
     neoforge_installer_url, neoforge_bmclapi_metadata_url, neoforge_bmclapi_list_url,
     neoforge_bmclapi_installer_url, extract_neoforge_versions,
     BMCLAPI_BASE, BMCLAPI_MAVEN_MIRROR, ensure_launcher_profiles, find_installed_neoforge_version,
+    extract_neoforge_installer_libraries, neoforge_mirror_url,
 )
 
 log = logging.getLogger("fiercy.minecraft")
@@ -145,13 +149,10 @@ def _download_neoforge_file(url: str | list[str] | tuple[str, ...], destination:
                             download_control=None, rate_limiter=None) -> Path:
     """Download a NeoForge installer from BMCLAPI first, then the official Maven.
 
-    The user's logs show that maven.neoforged.net does not establish TCP
-    connections from their network. BMCLAPI mirrors the NeoForge Maven layout
-    and exposes a dedicated installer endpoint. A downloaded JAR is kept only
-    after ZIP validation; partial files are deleted on every failure.
+    Every attempt uses a unique temporary file. Cleanup is best-effort on Windows:
+    a transient antivirus/indexer lock must never mask the original network error.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(destination.suffix + ".part")
     urls = [url] if isinstance(url, str) else [str(item) for item in url if item]
     if not urls:
         raise RuntimeError("Не задан адрес установщика NeoForge.")
@@ -160,17 +161,29 @@ def _download_neoforge_file(url: str | list[str] | tuple[str, ...], destination:
     for source_url in urls:
         source_name = "BMCLAPI" if "bmclapi" in source_url.lower() else "официальный Maven NeoForged"
         for attempt in range(2):
-            if cancel_event is not None and cancel_event.is_set():
+            if download_control is not None:
+                download_control.checkpoint(0, rate_limiter)
+            elif cancel_event is not None and cancel_event.is_set():
                 raise DownloadCancelled("Загрузка NeoForge отменена.")
-            temporary.unlink(missing_ok=True)
+
+            fd, temp_name = tempfile.mkstemp(
+                prefix=f".{destination.name}.fiercy-installer-", suffix=".part",
+                dir=str(destination.parent),
+            )
+            temporary = Path(temp_name)
             try:
                 if progress:
                     progress(f"Установщик NeoForge · источник {source_name} · попытка {attempt + 1}/2…")
                 with requests.get(source_url, stream=True, timeout=(12, 120), headers=headers) as response:
                     response.raise_for_status()
                     final_url = str(response.url or source_url)
-                    if not final_url.startswith("https://"):
-                        raise RuntimeError("Источник установщика перенаправил на незащищённый HTTP.")
+                    final = urlsplit(final_url)
+                    final_host = (final.hostname or "").lower().rstrip(".")
+                    if final.scheme != "https" or final_host not in {
+                        "bmclapi2.bangbang93.com", "bmclapi.bangbang93.com",
+                        "maven.neoforged.net", "maven.minecraftforge.net",
+                    }:
+                        raise RuntimeError(f"Источник установщика перенаправил на недоверенный адрес: {final_host}")
                     content_type = str(response.headers.get("Content-Type", "")).lower()
                     if "text/html" in content_type:
                         raise RuntimeError("Вместо установщика сервер вернул HTML-страницу.")
@@ -180,14 +193,15 @@ def _download_neoforge_file(url: str | list[str] | tuple[str, ...], destination:
                     written = 0
                     started = time.monotonic()
                     last_report = started
-                    with temporary.open("wb") as output:
+                    with os.fdopen(fd, "wb") as output:
+                        fd = -1
                         for chunk in response.iter_content(256 * 1024):
-                            if cancel_event is not None and cancel_event.is_set():
+                            if download_control is not None:
+                                download_control.checkpoint(len(chunk) if chunk else 0, rate_limiter)
+                            elif cancel_event is not None and cancel_event.is_set():
                                 raise DownloadCancelled("Загрузка NeoForge отменена.")
                             if not chunk:
                                 continue
-                            if download_control is not None:
-                                download_control.checkpoint(len(chunk), rate_limiter)
                             written += len(chunk)
                             if written > 256 * 1024 * 1024:
                                 raise RuntimeError("Установщик NeoForge превысил лимит 256 МБ.")
@@ -201,25 +215,232 @@ def _download_neoforge_file(url: str | list[str] | tuple[str, ...], destination:
                                 attribution = " · источник BMCLAPI" if source_name == "BMCLAPI" else ""
                                 progress(f"NeoForge · {pct_label}{amount} · {speed:.2f} МБ/с{attribution}")
                                 last_report = now
+                    if expected and written != expected:
+                        raise RuntimeError(f"Установщик скачан не полностью: {written} из {expected} байт.")
                     if written < 1024 or not zipfile.is_zipfile(temporary):
                         raise RuntimeError("Скачанный установщик NeoForge повреждён или это не JAR-файл.")
-                temporary.replace(destination)
+                os.replace(temporary, destination)
                 if progress:
                     progress(f"Установщик NeoForge загружен · {source_name} · {written / 1048576:.1f} МБ")
                 return destination
             except DownloadCancelled:
-                temporary.unlink(missing_ok=True)
+                if fd >= 0:
+                    close_file_descriptor(fd)
+                    fd = -1
+                safe_unlink(temporary, logger=log, description="временный установщик NeoForge")
                 raise
             except (requests.RequestException, OSError, RuntimeError, ValueError) as exc:
                 errors.append(f"{source_name}: {exc}")
-                temporary.unlink(missing_ok=True)
+                if fd >= 0:
+                    close_file_descriptor(fd)
+                    fd = -1
+                safe_unlink(temporary, logger=log, description="временный установщик NeoForge")
                 log.warning("NeoForge installer source %s attempt %s/2 failed: %s", source_name, attempt + 1, exc)
                 if attempt == 0:
-                    time.sleep(1.5)
+                    if cancel_event is not None and cancel_event.wait(1.5):
+                        raise DownloadCancelled("Загрузка NeoForge отменена пользователем.")
+                    elif cancel_event is None:
+                        time.sleep(1.5)
+            finally:
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
     raise RuntimeError(
         "Не удалось скачать установщик NeoForge ни с зеркала BMCLAPI, ни с официального Maven.\n"
         + "\n".join(errors[-6:])
     )
+
+
+def _sha1_file(path: Path) -> str:
+    digest = hashlib.sha1()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _download_neoforge_library(entry: dict, libraries_root: Path, cancel_event=None,
+                               download_control=None, rate_limiter=None) -> str:
+    """Populate one LegacyInstaller library path from BMCLAPI before running the installer.
+
+    LegacyInstaller's Downloader skips a file when the target exists and its SHA-1
+    matches. This is the reliable way to use BMCLAPI: the upstream --mirror option
+    does not rewrite artifact download URLs in the current LegacyInstaller code.
+    """
+    relative = Path(*Path(entry["path"]).parts)
+    target = (libraries_root / relative).resolve()
+    root = libraries_root.resolve()
+    if target != root and root not in target.parents:
+        raise RuntimeError(f"Путь Maven-библиотеки выходит за пределы libraries: {entry['path']}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    expected_sha1 = str(entry["sha1"]).lower()
+    if target.is_file():
+        try:
+            if _sha1_file(target) == expected_sha1:
+                return "cached"
+        except OSError:
+            pass
+
+    mirror_url = neoforge_mirror_url(entry["url"], BMCLAPI_MAVEN_MIRROR)
+    sources = []
+    if mirror_url:
+        sources.append(("BMCLAPI", mirror_url))
+    if not sources or sources[-1][1] != str(entry["url"]):
+        sources.append(("официальный Maven", str(entry["url"])))
+    errors = []
+    for source_name, source_url in sources:
+        fd, temp_name = tempfile.mkstemp(
+            prefix=f".{target.name}.fiercy-neoforge-", suffix=".part", dir=str(target.parent)
+        )
+        temporary = Path(temp_name)
+        written = 0
+        digest = hashlib.sha1()
+        try:
+            if download_control is not None:
+                download_control.checkpoint(0, rate_limiter)
+            elif cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelled("Загрузка зависимостей NeoForge отменена.")
+            request_timeout = (12, 55) if source_name == "BMCLAPI" else (4, 20)
+            with requests.get(
+                source_url, stream=True, timeout=request_timeout,
+                headers={"User-Agent": LAUNCHER_NAME, "Accept-Encoding": "identity"},
+            ) as response:
+                response.raise_for_status()
+                final = urlsplit(str(response.url or source_url))
+                final_host = (final.hostname or "").lower().rstrip(".")
+                allowed_hosts = {
+                    "bmclapi2.bangbang93.com", "bmclapi.bangbang93.com",
+                    "maven.neoforged.net", "maven.minecraftforge.net",
+                }
+                if final.scheme != "https" or final_host not in allowed_hosts:
+                    raise RuntimeError(f"Зависимость перенаправлена на недоверенный адрес: {final_host}")
+                content_length = int(response.headers.get("Content-Length", "0") or 0)
+                expected_size = int(entry.get("size") or 0)
+                if expected_size and content_length and content_length != expected_size:
+                    raise RuntimeError(
+                        f"Неверный размер {entry['name']}: ожидалось {expected_size}, получено {content_length}."
+                    )
+                with os.fdopen(fd, "wb") as output:
+                    fd = -1
+                    for chunk in response.iter_content(256 * 1024):
+                        if download_control is not None:
+                            download_control.checkpoint(len(chunk) if chunk else 0, rate_limiter)
+                        elif cancel_event is not None and cancel_event.is_set():
+                            raise DownloadCancelled("Загрузка зависимостей NeoForge отменена.")
+                        if not chunk:
+                            continue
+                        written += len(chunk)
+                        if written > 1024 * 1024 * 1024:
+                            raise RuntimeError(f"Maven-библиотека слишком большая: {entry['name']}")
+                        digest.update(chunk)
+                        output.write(chunk)
+            if expected_size and written != expected_size:
+                raise RuntimeError(
+                    f"Неполная загрузка {entry['name']}: {written} из {expected_size} байт."
+                )
+            actual_sha1 = digest.hexdigest()
+            if actual_sha1 != expected_sha1:
+                raise RuntimeError(
+                    f"SHA-1 {entry['name']} не совпал: ожидался {expected_sha1}, получен {actual_sha1}."
+                )
+            os.replace(temporary, target)
+            return source_name
+        except DownloadCancelled:
+            if fd >= 0:
+                close_file_descriptor(fd)
+                fd = -1
+            safe_unlink(temporary, logger=log, description="временная Maven-библиотека NeoForge")
+            raise
+        except (requests.RequestException, OSError, ValueError, RuntimeError) as exc:
+            errors.append(f"{source_name}: {exc}")
+            if fd >= 0:
+                close_file_descriptor(fd)
+                fd = -1
+            safe_unlink(temporary, logger=log, description="временная Maven-библиотека NeoForge")
+            log.warning("Не удалось подготовить NeoForge dependency %s с %s: %s", entry["name"], source_name, exc)
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    raise RuntimeError(f"Не удалось загрузить зависимость NeoForge {entry['name']}: " + " | ".join(errors[-2:]))
+
+
+def _prefetch_neoforge_installer_libraries(installer: Path, game_root: Path, progress=None,
+                                          cancel_event=None, download_control=None, rate_limiter=None) -> dict:
+    """Pre-download installer and runtime libraries into the launcher's shared cache.
+
+    The official installer sees valid SHA-1 files and skips its own upstream Maven
+    requests. Only known NeoForge/Forge Maven URLs are mirrored; unrelated hosts
+    remain controlled by their own official URLs.
+    """
+    entries = extract_neoforge_installer_libraries(installer)
+    if not entries:
+        raise RuntimeError(
+            "В NeoForge installer не удалось найти Maven-зависимости с SHA-1. "
+            "Остановил установку до прямых запросов к недоступному Maven, чтобы не оставить битый профиль."
+        )
+    libraries_root = game_root / "libraries"
+    candidates = []
+    for entry in entries:
+        if not neoforge_mirror_url(entry["url"], BMCLAPI_MAVEN_MIRROR):
+            continue
+        target = libraries_root / Path(*Path(entry["path"]).parts)
+        if target.is_file():
+            try:
+                if _sha1_file(target) == entry["sha1"]:
+                    continue
+            except OSError:
+                pass
+        candidates.append(entry)
+
+    if not candidates:
+        log.info("NeoForge installer libraries: all mirrorable artifacts are already cached or not required")
+        return {"total": len(entries), "downloaded": 0, "cached": len(entries)}
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    completed = 0
+    cached = 0
+    errors = []
+    total = len(candidates)
+    if progress:
+        progress(f"Подготовка зависимостей NeoForge · {total} файлов · BMCLAPI Maven…")
+    with ThreadPoolExecutor(max_workers=min(4, total), thread_name_prefix="NeoForgeMaven") as executor:
+        futures = {
+            executor.submit(_download_neoforge_library, item, libraries_root, cancel_event,
+                            download_control, rate_limiter): item
+            for item in candidates
+        }
+        for future in as_completed(futures):
+            if download_control is not None:
+                download_control.checkpoint(0, rate_limiter)
+            elif cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelled("Подготовка зависимостей NeoForge отменена.")
+            entry = futures[future]
+            try:
+                source = future.result()
+                if source == "cached":
+                    cached += 1
+                else:
+                    completed += 1
+            except DownloadCancelled:
+                for pending in futures:
+                    pending.cancel()
+                raise
+            except Exception as exc:
+                errors.append(f"{entry['name']}: {exc}")
+            if progress:
+                progress(f"Зависимости NeoForge · готово {completed + cached}/{total} · скачано {completed}")
+    if errors:
+        raise RuntimeError(
+            f"Не удалось заранее подготовить {len(errors)} зависимостей NeoForge через BMCLAPI/официальный Maven.\n"
+            + "\n".join(errors[:12])
+        )
+    log.info("NeoForge installer dependency cache ready: downloaded=%s cached=%s", completed, cached)
+    return {"total": total, "downloaded": completed, "cached": cached}
 
 
 def _fetch_neoforge_versions(minecraft_version: str) -> tuple[list[str], list[str]]:
@@ -347,7 +568,12 @@ def install_neoforge_client(minecraft_version: str, loader_version: str, game_ro
     launcher_profiles, created_profile_file = ensure_launcher_profiles(game_root)
     if progress:
         progress(f"Подготовка NeoForge {version} · Minecraft {minecraft_version}…")
-        progress("Источник зависимостей: BMCLAPI Maven с резервом на официальный Maven")
+        progress("Проверка и подготовка Maven-зависимостей через BMCLAPI…")
+    dependency_result = _prefetch_neoforge_installer_libraries(
+        installer, game_root, progress=progress, cancel_event=cancel_event,
+        download_control=download_control, rate_limiter=rate_limiter,
+    )
+    log.info("NeoForge dependency prefetch: %s", dependency_result)
 
     installer_java = str(java_path)
     if Path(installer_java).name.lower() == "javaw.exe":
@@ -385,13 +611,22 @@ def install_neoforge_client(minecraft_version: str, loader_version: str, game_ro
             except OSError:
                 pass
         details = "\n".join(part.strip() for part in details_parts if part.strip())[-8000:]
-        if "maven.neoforged.net" in details.lower() or "connecttimeout" in details.lower():
+        lower_details = details.lower()
+        if "these libraries failed to download" in lower_details:
             reason = (
-                "NeoForge установщик всё ещё обращается к недоступному официальному Maven, "
-                "несмотря на параметр зеркала. Это сетевой сбой upstream; зеркало BMCLAPI было подключено, "
-                "но текущая сборка установщика не применила его к этому шагу.\n"
+                "NeoForge Installer не смог получить часть Maven-зависимостей даже после предварительной "
+                "загрузки и проверки SHA-1 через BMCLAPI. Это означает, что часть артефактов отсутствует "
+                "в embedded install_profile/version JSON или не совпадает с ожидаемой контрольной суммой.\n"
+                f"Предварительный кэш: {dependency_result.get('downloaded', 0)} скачано, "
+                f"{dependency_result.get('cached', 0)} уже было готово.\n"
             )
-        elif "launcher profile" in details.lower():
+        elif "connecttimeout" in lower_details or "connection timed out" in lower_details or "name or service not known" in lower_details:
+            reason = (
+                "Во время установки NeoForge произошёл сетевой тайм-аут. Maven-зависимости, "
+                "которые удалось определить в метаданных установщика, заранее проверены и подготовлены "
+                "через BMCLAPI; смотри список URL и ошибок ниже.\n"
+            )
+        elif "launcher profile" in lower_details:
             reason = "NeoForge не принял bootstrap-профиль лаунчера. Сохранился диагностический лог установщика.\n"
         else:
             reason = "Официальный установщик NeoForge завершился с ошибкой.\n"
@@ -424,13 +659,13 @@ def install_neoforge_profile(
     download_control=None,
     rate_limiter=None,
 ) -> str:
-    """Install every NeoForge line through LegacyInstaller, then complete via minecraft-launcher-lib.
+    """Install NeoForge through the official LegacyInstaller and complete via launcher-lib.
 
-    We intentionally do not call minecraft-launcher-lib's NeoForge adapter: its
-    metadata lookup hits maven.neoforged.net directly (the host that timed out in
-    the user's logs). The official installer is used for all NeoForge lines;
-    minecraft-launcher-lib remains responsible for vanilla libraries/assets and
-    launching the generated version JSON.
+    We intentionally avoid minecraft-launcher-lib's NeoForge metadata adapter.
+    Before invoking LegacyInstaller, all mirrorable artifacts from its embedded
+    install_profile.json and version JSON are downloaded into the exact libraries/
+    paths and SHA-1 verified. LegacyInstaller then finds those valid files locally
+    and does not need to contact its unreachable upstream Maven host.
     """
     root = Path(game_root).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -443,14 +678,45 @@ def install_neoforge_profile(
         progress("Проверяем библиотеки, natives и ресурсы Minecraft…")
     # _patch_neoforge_maven_urls ran immediately after installer success. The
     # normal library installer can now fetch any remaining Maven artifacts via mirror.
-    try:
-        mll.install.install_minecraft_version(
-            installed_id, str(root), callback=callback,
-        )
-    except Exception as exc:
+    completion_error = None
+    for attempt in range(1, 4):
+        try:
+            mll.install.install_minecraft_version(
+                installed_id, str(root), callback=callback,
+            )
+            completion_error = None
+            break
+        except Exception as exc:
+            completion_error = exc
+            text = str(exc)
+            checksum_failure = "InvalidChecksum" in type(exc).__name__ or "wrong Checksum" in text
+            transient_network = isinstance(exc, requests.RequestException) or any(
+                token in text.lower() for token in ("connectionpool", "connecttimeout", "readtimeout")
+            )
+            if not (checksum_failure or transient_network) or attempt >= 3:
+                break
+
+            if checksum_failure:
+                match = re.search(r"([A-Za-z]:[\\/][^\r\n]+?)\s+has the wrong Checksum", text)
+                if match:
+                    safe_unlink(Path(match.group(1).strip().strip('"')), logger=log,
+                                description="повреждённая библиотека Minecraft")
+            log.warning("NeoForge dependency completion attempt %s/3 failed: %s", attempt, exc)
+            if progress:
+                progress(f"Повторная проверка библиотек NeoForge · попытка {attempt + 1}/3…")
+            delay = 2 ** attempt
+            if download_control is not None:
+                download_control.checkpoint(0, rate_limiter)
+            if cancel_event is not None:
+                if cancel_event.wait(delay):
+                    raise DownloadCancelled("Установка NeoForge отменена пользователем.") from exc
+            else:
+                time.sleep(delay)
+
+    if completion_error is not None:
         raise RuntimeError(
-            f"NeoForge {loader_version} установлен, но не удалось завершить зависимости Minecraft: {exc}"
-        ) from exc
+            f"NeoForge {loader_version} установлен, но не удалось завершить зависимости Minecraft: {completion_error}"
+        ) from completion_error
     return find_installed_neoforge_version(root, str(minecraft_version), str(loader_version or ""))
 
 

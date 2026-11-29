@@ -2,10 +2,10 @@
   "schema": 1,
   "launcher": {
     "name": "FiercyLauncher",
-    "latest_version": "1.0.1.2",
+    "latest_version": "1.0.1.3",
     "minimum_version": "1.0.0.8",
     "maintenance_mode": false,
-    "announcement": "Вышло исправление FiercyLauncher 1.0.0.8. Восстановлена безопасная HTTPS-загрузка обновлений, версий Minecraft и дополнений. Если у тебя уже установлена предыдущая версия и обновления не проверяются, скачай новый установщик с официальной страницы релизов.",
+    "announcement": "FiercyLauncher 1.0.1.3: интеграция FiercyZombi, автоматическая проверка SHA-256 и обновление файлов сборки.",
     "recommended_minecraft_version": "1.21.1",
     "recommended_loader": "neoforge"
   },

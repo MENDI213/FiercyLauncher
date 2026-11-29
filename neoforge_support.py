@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import re
+import zipfile
+from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
@@ -283,3 +285,141 @@ def find_installed_neoforge_version(
         f"и NeoForge {loader_version} не найден в {versions_root}."
         + (f"\nПроверка: {detail}" if detail else "")
     )
+
+
+def maven_artifact_path(descriptor: str) -> str:
+    """Return the Maven repository path used by LegacyInstaller for an artifact.
+
+    This mirrors ``Artifact.from`` exactly: the extension suffix is read from
+    the last coordinate (which may be the classifier coordinate), not always
+    from the version coordinate.
+    """
+    raw = str(descriptor or "").strip()
+    parts = raw.split(":")
+    if len(parts) < 3 or len(parts) > 4 or any(not item for item in parts[:3]):
+        raise ValueError(f"Некорректный Maven artifact descriptor: {raw!r}")
+
+    last = parts[-1]
+    if "@" in last:
+        last, extension = last.split("@", 1)
+        parts[-1] = last
+    else:
+        extension = "jar"
+    group, artifact, version = parts[:3]
+    classifier = parts[3] if len(parts) == 4 else ""
+    safe_component = re.compile(r"[A-Za-z0-9._+\-]+$")
+    if (not version or any(part in {"", ".", ".."} for part in group.split("."))
+            or not safe_component.fullmatch(group)
+            or not safe_component.fullmatch(artifact)
+            or not safe_component.fullmatch(version)
+            or not safe_component.fullmatch(extension)
+            or (classifier and not safe_component.fullmatch(classifier))):
+        raise ValueError(f"Некорректный Maven artifact descriptor: {raw!r}")
+
+    filename = f"{artifact}-{version}"
+    if classifier:
+        filename += f"-{classifier}"
+    filename += f".{extension}"
+    return f"{group.replace('.', '/')}/{artifact}/{version}/{filename}"
+
+
+def neoforge_mirror_url(url: str, mirror_base: str = BMCLAPI_MAVEN_MIRROR) -> str | None:
+    """Map the two NeoForge/Forge Maven hosts to BMCLAPI's Maven layout.
+
+    LegacyInstaller's --mirror option is only stored as installer metadata in
+    the upstream implementation; it does not rewrite Downloader URLs. The
+    launcher therefore pre-populates verified artifacts in libraries/ instead.
+    """
+    parsed = urlsplit(str(url or ""))
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return None
+    if host == "maven.neoforged.net":
+        path = parsed.path.lstrip("/")
+        if path.startswith("releases/"):
+            path = path[len("releases/"):]
+    elif host == "maven.minecraftforge.net":
+        path = parsed.path.lstrip("/")
+        if path.startswith("releases/"):
+            path = path[len("releases/"):]
+    else:
+        return None
+    if not path or any(part in {".", ".."} for part in path.split("/")):
+        return None
+    return mirror_base.rstrip("/") + "/" + path
+
+
+def extract_neoforge_installer_libraries(installer_path: str | Path) -> list[dict]:
+    """Read official installer_profile/version metadata and return Maven libraries.
+
+    LegacyInstaller downloads install_profile.libraries and version.libraries
+    before running processors. Pre-downloading these artifacts into the exact
+    libraries/ paths makes its own SHA-1 check accept the cached mirror files,
+    even on versions where --mirror does not rewrite the download URLs.
+    """
+    installer = Path(installer_path)
+    try:
+        with zipfile.ZipFile(installer, "r") as archive:
+            names = set(archive.namelist())
+            profile_name = next((name for name in ("install_profile.json", "data/install_profile.json")
+                                 if name in names), None)
+            if profile_name is None:
+                profile_name = next((name for name in names if name.endswith("/install_profile.json")), None)
+            if profile_name is None:
+                raise ValueError("В установщике отсутствует install_profile.json.")
+            profile = json.loads(archive.read(profile_name).decode("utf-8-sig"))
+            if not isinstance(profile, dict):
+                raise ValueError("install_profile.json имеет неверную структуру.")
+            resource = str(profile.get("json") or "version.json").lstrip("/")
+            version_name = resource if resource in names else next(
+                (name for name in names if name.endswith("/" + resource)), None
+            )
+            version_payload = {}
+            if version_name is not None:
+                version_payload = json.loads(archive.read(version_name).decode("utf-8-sig"))
+                if not isinstance(version_payload, dict):
+                    raise ValueError("Встроенный version JSON имеет неверную структуру.")
+    except (OSError, zipfile.BadZipFile, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Не удалось прочитать метаданные NeoForge installer: {exc}") from exc
+
+    specs: dict[str, dict] = {}
+    sources = (profile.get("libraries", []), version_payload.get("libraries", []))
+    for libraries in sources:
+        if not isinstance(libraries, list):
+            continue
+        for item in libraries:
+            if not isinstance(item, dict):
+                continue
+            descriptor = str(item.get("name") or "").strip()
+            downloads = item.get("downloads")
+            artifact = downloads.get("artifact") if isinstance(downloads, dict) else None
+            if not descriptor or not isinstance(artifact, dict):
+                continue
+            source_url = str(artifact.get("url") or "").strip()
+            sha1 = str(artifact.get("sha1") or "").strip().lower()
+            if not source_url:
+                continue
+            if not re.fullmatch(r"[0-9a-f]{40}", sha1):
+                if neoforge_mirror_url(source_url, BMCLAPI_MAVEN_MIRROR):
+                    raise ValueError(
+                        f"Maven-зависимость NeoForge {descriptor} не содержит SHA-1; "
+                        "её нельзя безопасно подготовить в локальном кэше перед запуском LegacyInstaller."
+                    )
+                continue
+            relative = maven_artifact_path(descriptor)
+            try:
+                size = int(artifact.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            entry = {
+                "name": descriptor,
+                "path": relative,
+                "url": source_url,
+                "sha1": sha1,
+                "size": max(0, size),
+            }
+            existing = specs.get(relative)
+            if existing and existing["sha1"] != sha1:
+                raise ValueError(f"В установщике конфликтуют SHA-1 одной библиотеки: {descriptor}")
+            specs[relative] = entry
+    return sorted(specs.values(), key=lambda entry: entry["path"].casefold())
