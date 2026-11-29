@@ -34,7 +34,8 @@ from file_utils import close_file_descriptor, safe_unlink
 
 from version import LAUNCHER_NAME, LAUNCHER_VERSION
 from minecraft_launch_validation import (
-    verify_minecraft_client_artifact, verify_launch_classpath,
+    resolve_minecraft_client_artifact, verify_minecraft_client_artifact,
+    verify_launch_classpath,
 )
 from version_metadata import read_version_metadata
 from neoforge_support import (
@@ -720,7 +721,21 @@ def install_neoforge_profile(
         raise RuntimeError(
             f"NeoForge {loader_version} установлен, но не удалось завершить зависимости Minecraft: {completion_error}"
         ) from completion_error
-    return find_installed_neoforge_version(root, str(minecraft_version), str(loader_version or ""))
+
+    installed_id = find_installed_neoforge_version(
+        root, str(minecraft_version), str(loader_version or ""),
+    )
+    try:
+        artifact = verify_minecraft_client_artifact(root, installed_id)
+    except Exception as exc:
+        raise RuntimeError(
+            f"NeoForge {installed_id} создал version JSON, но клиентский JAR Minecraft "
+            f"не прошёл проверку. Установка сборки остановлена, чтобы не запускать "
+            f"пустой classpath: {exc}"
+        ) from exc
+    log.info("NeoForge client artifact verified after install: %s sha1=%s",
+             artifact.path, artifact.sha1)
+    return installed_id
 
 
 def find_system_java() -> str:
@@ -1310,18 +1325,56 @@ class LaunchWorker(QThread):
                     self.game_root, self.version_id,
                 )
             except Exception as validation_error:
-                if install_error is not None:
+                # Один автоматический ремонт: удаляем только клиентский JAR,
+                # если его путь удалось однозначно определить, затем заново
+                # устанавливаем Vanilla-parent и профиль загрузчика.
+                self.progress.emit("Восстанавливаем клиентский JAR Minecraft…")
+                try:
+                    candidate = resolve_minecraft_client_artifact(
+                        self.game_root, self.version_id,
+                    )
+                    if candidate.path.exists():
+                        safe_unlink(
+                            candidate.path, logger=log,
+                            description="повреждённый клиентский JAR Minecraft",
+                        )
+                except Exception:
+                    log.warning(
+                        "Не удалось определить путь повреждённого Minecraft JAR; "
+                        "будет повторена установка родительской версии",
+                        exc_info=True,
+                    )
+
+                try:
+                    if parent_version:
+                        mll.install.install_minecraft_version(
+                            parent_version, str(self.game_root), callback=callback,
+                        )
+                    mll.install.install_minecraft_version(
+                        self.version_id, str(self.game_root), callback=callback,
+                    )
+                    client_artifact = verify_minecraft_client_artifact(
+                        self.game_root, self.version_id,
+                    )
+                    install_error = None
+                    log.info(
+                        "Minecraft client JAR repaired successfully: %s sha1=%s",
+                        client_artifact.path, client_artifact.sha1,
+                    )
+                except Exception as repair_error:
+                    details = (
+                        f"Первичная установка: {install_error or 'ошибки не сообщались'}\n"
+                        f"Первичная проверка: {validation_error}\n"
+                        f"Повторное восстановление: {repair_error}"
+                    )
                     raise RuntimeError(
-                        f"Не удалось восстановить клиент Minecraft для профиля {self.version_id}. "
-                        f"Версия NeoForge в JSON существует, но клиентский JAR отсутствует, "
-                        f"повреждён или не совпадает с SHA-1.\n\n"
-                        f"Ошибка установки: {install_error}\n"
-                        f"Проверка клиента: {validation_error}\n\n"
-                        "Проверь подключение к интернету и повтори установку/проверку файлов сборки."
-                    ) from install_error
-                raise RuntimeError(
-                    f"Клиентский JAR для {self.version_id} не прошёл проверку: {validation_error}"
-                ) from validation_error
+                        f"Клиентский JAR Minecraft для {self.version_id} отсутствует, "
+                        f"повреждён или не проходит SHA-1 проверку. NeoForge запускать "
+                        f"нельзя, потому что базовый мод minecraft будет [MISSING].\n\n"
+                        f"{details}\n\n"
+                        "Проверь интернет и свободное место на диске, затем повтори "
+                        "«Установить/проверить файлы»."
+                    ) from repair_error
 
             if install_error is not None:
                 # Offline fallback допустим только после проверки SHA-1 клиентского
