@@ -216,3 +216,18 @@ def test_unknown_saved_hex_folder_falls_back_to_profile_id_directory():
         assert manager.instance_dir(profile_id) == root / "instances" / "Legacy Pack"
         assert (manager.instance_dir(profile_id) / "options.txt").read_text("utf-8") == "forceUnicodeFont:true"
         assert not actual.exists()
+
+
+def test_modrinth_modpack_project_id_survives_profile_reload():
+    with TemporaryDirectory() as temp:
+        manager = ProfileManager(temp)
+        profile = manager.create(
+            "Installed Modpack", minecraft_version="1.21.1", loader="neoforge",
+            loader_version="21.1.268", modpack_source="modrinth",
+            modpack_name="Installed Modpack", modpack_project_id="project-123",
+        )
+        manager.update(profile["id"], installed_version_id="neoforge-21.1.268")
+
+        reloaded = ProfileManager(temp).get(profile["id"])
+        assert reloaded["modpack_project_id"] == "project-123"
+        assert reloaded["installed_version_id"] == "neoforge-21.1.268"

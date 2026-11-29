@@ -163,7 +163,7 @@ class BootstrapWorker(QThread):
                     root / "launcher_window.py", root / "minecraft_service.py",
                     root / "auth_manager.py", root / "appearance_manager.py",
                     root / "toast_notifications.py", root / "path_utils.py",
-                    root / "discord_presence.py", root / "github_service.py",
+                    root / "github_service.py",
                     root / "fiercy_pack.py", root / "fiercy_pack_manifest.py",
                     root / "update_download.py", root / "update_helper.py",
                     root / "assets" / "themes" / "dark.qss",

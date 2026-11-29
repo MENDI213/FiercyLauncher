@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import threading
 import time
 import tempfile
@@ -27,6 +28,8 @@ from file_utils import close_file_descriptor, safe_unlink
 from version import LAUNCHER_NAME, LAUNCHER_VERSION, USER_AGENT
 
 log = logging.getLogger("fiercy.pack")
+
+from pack_update_policy import build_pack_update_plan, build_settings_reset_state, sha256_path
 
 from fiercy_pack_manifest import (
     PACK_OWNER, PACK_REPO, PACK_BRANCH, PACK_ID, PACK_NAME, PACK_MANIFEST_NAME,
@@ -90,7 +93,8 @@ class FiercyPackSyncWorker(QThread):
                  java_path: str = "", auto_java: bool = True,
                  download_control: DownloadTaskControl | None = None,
                  rate_limiter=None, ensure_runtime: bool = True,
-                 existing_install: bool = False, reset_settings: bool = False, parent=None):
+                 existing_install: bool = False, reset_settings: bool = False,
+                 runtime_only: bool = False, parent=None):
         super().__init__(parent)
         self.game_root = Path(game_root).expanduser().resolve()
         self.instance_dir = Path(instance_dir).expanduser().resolve()
@@ -101,6 +105,7 @@ class FiercyPackSyncWorker(QThread):
         self.ensure_runtime = bool(ensure_runtime)
         self.existing_install = bool(existing_install)
         self.reset_settings = bool(reset_settings)
+        self.runtime_only = bool(runtime_only)
         self.cancel_event = self.download_control.cancel_event
         self._session = requests.Session()
         self._thread_local = threading.local()
@@ -318,8 +323,23 @@ class FiercyPackSyncWorker(QThread):
     def _is_settings_file(relative: str) -> bool:
         return is_settings_pack_path(relative)
 
+    def _backup_pack_file(self, relative: str, backup_stamp: str) -> Path | None:
+        """Keep a recoverable copy before replacing or removing official files."""
+        source = _safe_destination(self.instance_dir, relative)
+        if not source.is_file() or source.is_symlink():
+            return None
+        backup_root = self.instance_dir / ".fiercy" / "backups" / "pack-updates" / backup_stamp
+        backup = _safe_destination(backup_root, relative)
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, backup)
+        return backup
+
+    @staticmethod
+    def _backup_stamp() -> str:
+        return time.strftime("%Y%m%d-%H%M%S", time.gmtime()) + f"-{time.time_ns() % 1_000_000_000:09d}"
+
     def _reset_pack_settings(self, manifest: dict) -> dict:
-        """Restore only repository-provided settings; never touch mods/worlds."""
+        """Explicitly restore tracked settings and remove obsolete tracked settings."""
         entries = manifest["files"]
         state_path = self.instance_dir / ".fiercy" / "managed-fiercyzombi.json"
         settings_entries = [item for item in entries if self._is_settings_file(item["path"])]
@@ -328,141 +348,295 @@ class FiercyPackSyncWorker(QThread):
                 "В манифесте FiercyZombi пока нет файлов настроек. Добавь config/, "
                 "defaultconfigs/, kubejs/ и/или options.txt в репозиторий и пересобери манифест."
             )
+
+        state_document = self._read_state_document(state_path)
+        previous_files = state_document.get("files", {}) if isinstance(state_document, dict) else {}
+        if not isinstance(previous_files, dict):
+            previous_files = {}
+        current_settings = {item["path"]: item for item in settings_entries}
+        obsolete = [
+            relative for relative in previous_files
+            if self._is_settings_file(str(relative)) and str(relative) not in current_settings
+        ]
         total_bytes = sum(int(item["size"]) for item in settings_entries)
         progress_lock = threading.Lock()
         progress_state = {"downloaded": 0}
+        backup_stamp = self._backup_stamp()
         self._emit(34, f"Сброс настроек FiercyZombi · {len(settings_entries)} файлов…")
+        downloaded_count = 0
+
+        # Backup all currently tracked or repository-owned settings before any
+        # replacement. Untracked files created by the player are not touched.
+        for entry in settings_entries:
+            self._checkpoint(0)
+            destination = _safe_destination(self.instance_dir, entry["path"])
+            if destination.is_file():
+                self._backup_pack_file(entry["path"], backup_stamp)
+
         for index, entry in enumerate(settings_entries, 1):
             self._checkpoint(0)
-            self._download_one(entry, total_bytes, 0, progress_lock, progress_state)
+            _relative, _actual_hash, _size = self._download_one(
+                entry, total_bytes, 0, progress_lock, progress_state
+            )
+            downloaded_count += 1
             self._emit(
-                34 + int(64 * min(total_bytes, progress_state["downloaded"]) / max(total_bytes, 1)),
+                34 + int(56 * min(total_bytes, progress_state["downloaded"]) / max(total_bytes, 1)),
                 f"Настройки восстановлены · {entry['path']} · {index}/{len(settings_entries)}",
             )
-        state_document = self._read_state_document(state_path)
-        state_document.update({
-            "schema_version": 2,
-            "pack_id": PACK_ID,
-            "settings_reset_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        })
+
+        removed_count = 0
+        for relative in obsolete:
+            self._checkpoint(0)
+            destination = _safe_destination(self.instance_dir, relative)
+            if destination.is_file() and not destination.is_symlink():
+                self._backup_pack_file(relative, backup_stamp)
+                destination.unlink()
+                removed_count += 1
+
+        state_files = dict(previous_files)
+        for relative in obsolete:
+            state_files.pop(relative, None)
+        for entry in settings_entries:
+            state_files[entry["path"]] = {
+                "sha256": entry["sha256"],
+                "size": int(entry["size"]),
+                "revision": manifest["source"]["revision"],
+            }
+        # Keep the global manifest revision unchanged. A settings-only reset
+        # must not mark the mods/TACZ portion of a newer pack revision installed.
+        state_document = build_settings_reset_state(
+            state_document,
+            state_files,
+            manifest["source"]["revision"],
+            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        )
+        state_document["pack_id"] = PACK_ID
+        state_document["installation_complete"] = bool(
+            state_document.get("installation_complete", True)
+        )
+        state_path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_json_write(state_path, state_document)
-        self._emit(100, "Настройки FiercyZombi восстановлены из GitHub.")
+        self._emit(100, "Настройки FiercyZombi восстановлены из GitHub. Резервные копии сохранены.")
         return {
             "settings_reset": True,
             "settings_files_reset": len(settings_entries),
-            "files_downloaded": len(settings_entries),
+            "files_downloaded": downloaded_count,
+            "files_removed": removed_count,
+            "backup_directory": str(self.instance_dir / ".fiercy" / "backups" / "pack-updates" / backup_stamp),
         }
 
     def _install_content_once(self, manifest: dict, stale_manifest: bool, stale_warning: str) -> dict:
-        """Install the pack baseline once; never diff or replace it on game launch.
+        """Install initially, then safely reconcile official changes on explicit checks.
 
-        Older launcher builds wrote a SHA-256 registry and re-synced changed files
-        on every launch. During migration, all paths in that registry are treated
-        as already installed. Any other existing local file is also preserved for
-        an existing profile, while missing pack files are installed once.
+        Ordinary game launches never call this method. Existing tracked binaries are
+        upgraded/removed only when their local SHA-256 still matches the previously
+        installed official version. Player edits, untracked additions and settings
+        are kept. All replaced/deleted official files are backed up first.
         """
         entries = manifest["files"]
         state_path = self.instance_dir / ".fiercy" / "managed-fiercyzombi.json"
         previous = _load_managed_state(state_path)
         state_document = self._read_state_document(state_path)
-        if state_document.get("installation_complete") is True:
-            self._emit(100, "Сборка уже установлена · файлы пользовательской копии не изменяются.")
+        revision = str(manifest["source"]["revision"])
+
+        if (state_document.get("installation_complete") is True
+                and str(state_document.get("manifest_revision", "")) == revision):
+            self._emit(100, "Сборка уже соответствует последнему манифесту. Локальные файлы не менялись.")
             return {
-                "files_total": len(entries), "files_downloaded": 0,
-                "files_unchanged": len(entries), "files_preserved": 0,
+                "files_total": len(entries), "files_downloaded": 0, "files_updated": 0,
+                "files_removed": 0, "files_unchanged": len(entries), "files_preserved": 0,
                 "installation_already_complete": True,
                 "manifest_stale": bool(stale_manifest), "manifest_warning": stale_warning,
             }
 
         migrating_existing = self.existing_install or bool(previous)
-        to_download: list[dict] = []
-        files_preserved = 0
-        for entry in entries:
-            self._checkpoint(0)
-            relative = entry["path"]
-            destination = _safe_destination(self.instance_dir, relative)
-            if relative in previous:
-                files_preserved += 1
-                continue
-            if migrating_existing and destination.is_file():
-                # Do not replace configs/options that may already have been
-                # changed by the player before this one-time installer existed.
-                files_preserved += 1
-                continue
-            to_download.append(entry)
+        plan = build_pack_update_plan(entries, previous, self.instance_dir)
 
-        total_bytes = sum(int(item["size"]) for item in to_download)
+        # During migration from builds that predate the ownership registry, keep
+        # every existing file. Only missing official files are installed and
+        # recorded. This avoids claiming the player's pre-existing custom mods.
+        if migrating_existing and not previous:
+            downloads = []
+            next_files = {}
+            for entry in entries:
+                destination = _safe_destination(self.instance_dir, entry["path"])
+                if destination.is_file() and not destination.is_symlink():
+                    plan["preserved"].append(entry["path"])
+                else:
+                    downloads.append(entry)
+                    next_files[entry["path"]] = {
+                        "sha256": entry["sha256"], "size": int(entry["size"]),
+                    }
+            plan.update({"downloads": downloads, "updates": [], "removals": [], "next_files": next_files})
+
+        downloads = list(plan["downloads"])
+        updates = list(plan["updates"])
+        removals = list(plan["removals"])
+        next_files = dict(plan["next_files"])
+        total_downloads = downloads + updates
+        total_bytes = sum(int(item["size"]) for item in total_downloads)
         progress_lock = threading.Lock()
         progress_state = {"downloaded": 0}
-        self._emit(34, f"Первая установка файлов FiercyZombi · {len(to_download)} файлов…")
+        backup_stamp = self._backup_stamp()
+
+        if state_document.get("installation_complete") is True:
+            self._emit(34, f"Проверка обновления FiercyZombi · новые/изменённые {len(total_downloads)} · удаление {len(removals)}…")
+        else:
+            self._emit(34, f"Первая установка файлов FiercyZombi · {len(total_downloads)} файлов…")
+
+        # Back up changed official files before writing replacements. The
+        # download itself is atomic (.part -> os.replace), so a failed network
+        # request leaves the original file untouched.
+        for entry in updates:
+            self._checkpoint(0)
+            relative = entry["path"]
+            backup_relative = relative + ".disabled" if entry.get("_fiercy_disabled") else relative
+            destination = _safe_destination(self.instance_dir, backup_relative)
+            if destination.is_file() and not destination.is_symlink():
+                self._backup_pack_file(backup_relative, backup_stamp)
+
         downloaded_count = 0
-        # A single active file avoids splitting the connection's bandwidth
-        # between several mods. Fiercy pack downloads intentionally bypass the
-        # launcher's global user cap; pause/cancel remain available.
-        for index, entry in enumerate(to_download, 1):
+        updated_count = 0
+        for index, entry in enumerate(total_downloads, 1):
             self._checkpoint(0)
             relative, _actual_hash, _size = self._download_one(
                 entry, total_bytes, 0, progress_lock, progress_state
             )
+            if entry.get("_fiercy_disabled"):
+                active_path = _safe_destination(self.instance_dir, relative)
+                disabled_path = _safe_destination(self.instance_dir, relative + ".disabled")
+                if active_path.is_file() and not active_path.is_symlink():
+                    # Keep the mod disabled after replacing its binary.
+                    os.replace(active_path, disabled_path)
             downloaded_count += 1
+            if entry in updates:
+                updated_count += 1
+            next_files[relative] = {
+                "sha256": entry["sha256"],
+                "size": int(entry["size"]),
+                "revision": revision,
+            }
             self._emit(
-                34 + int(64 * min(total_bytes, progress_state["downloaded"]) / max(total_bytes, 1)),
-                f"Установлен файл · {relative} · {index}/{len(to_download)}",
+                34 + int(52 * min(total_bytes, progress_state["downloaded"]) / max(total_bytes, 1)),
+                f"Файл сборки обновлён · {relative} · {index}/{len(total_downloads)}",
             )
 
-        state_files = {
-            item["path"]: {
-                "sha256": item["sha256"], "size": item["size"],
-                "revision": manifest["source"]["revision"],
-            }
-            for item in entries
-        }
+        removed_count = 0
+        for relative in removals:
+            self._checkpoint(0)
+            destination = _safe_destination(self.instance_dir, relative)
+            if not destination.is_file() or destination.is_symlink():
+                continue
+            old_record = previous.get(relative, {})
+            try:
+                local_sha = sha256_path(destination)
+            except OSError:
+                continue
+            if local_sha != str(old_record.get("sha256") or "").lower():
+                # The file changed after planning (e.g. the game or an editor
+                # was still open); keep it rather than deleting user data.
+                next_files.pop(relative, None)
+                plan["preserved"].append(relative)
+                continue
+            self._backup_pack_file(relative, backup_stamp)
+            destination.unlink()
+            removed_count += 1
+            next_files.pop(relative, None)
+
+        # Stamp all newly managed official files with the exact manifest
+        # revision. Preserve older SHA records for locally modified files.
+        manifest_paths = {str(item.get("path", "")) for item in entries}
+        for relative, record in list(next_files.items()):
+            record = dict(record)
+            if relative in manifest_paths and relative not in plan["preserved"]:
+                record["revision"] = revision
+            next_files[relative] = record
+
+        state_path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_json_write(state_path, {
-            "schema_version": 2,
+            "schema_version": 3,
             "pack_id": PACK_ID,
             "pack_version": manifest["pack"]["version"],
-            "manifest_revision": manifest["source"]["revision"],
-            "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "manifest_revision": revision,
+            "installed_at": state_document.get("installed_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "installation_complete": True,
-            "installation_mode": "one-time",
+            "installation_mode": "managed-updates",
             "manifest_stale": bool(stale_manifest),
-            "files": state_files,
+            "files": next_files,
         })
         for directory in MANAGED_ROOTS:
             (self.instance_dir / directory).mkdir(parents=True, exist_ok=True)
-        self._emit(100, "Первая установка FiercyZombi завершена. Файлы больше не синхронизируются автоматически.")
+        message = (
+            f"FiercyZombi обновлена · скачано {len(downloads)} · заменено {updated_count} · "
+            f"удалено {removed_count} · сохранено пользовательских файлов {len(set(plan['preserved']))}."
+        )
+        self._emit(100, message)
         return {
             "files_total": len(entries),
             "files_downloaded": downloaded_count,
-            "files_unchanged": len(entries) - downloaded_count,
-            "files_preserved": files_preserved,
+            "files_updated": updated_count,
+            "files_removed": removed_count,
+            "files_unchanged": len(plan["unchanged"]),
+            "files_preserved": len(set(plan["preserved"])),
+            "installation_already_complete": False,
             "manifest_stale": bool(stale_manifest),
             "manifest_warning": stale_warning,
-            "installation_already_complete": False,
+            "backup_directory": (str(self.instance_dir / ".fiercy" / "backups" / "pack-updates" / backup_stamp)
+                                 if updates or removals else ""),
         }
 
     def run(self) -> None:
         try:
             self._checkpoint(0)
-            self._emit(0, "Получение манифеста FiercyZombi с GitHub…")
-            cache_path = self.game_root / ".fiercy" / "packs" / PACK_ID / PACK_MANIFEST_NAME
-            manifest, stale, warning = fetch_pack_manifest(cache_path, self._session)
-            pack = manifest["pack"]
-            self._checkpoint(0)
-            if self.reset_settings:
-                result = self._reset_pack_settings(manifest)
-                version_id = ""
-            else:
+            if self.runtime_only:
+                # A repair triggered by the Play button must not poll GitHub or
+                # reconcile modpack files. It prepares only the pinned Minecraft /
+                # NeoForge runtime; official pack updates stay behind the explicit
+                # "Проверить обновления сборки" action.
+                pack = {
+                    "minecraft_version": PACK_DEFAULT_MINECRAFT,
+                    "loader": PACK_DEFAULT_LOADER,
+                    "loader_version": PACK_DEFAULT_LOADER_VERSION,
+                    "version": "runtime-repair",
+                }
+                self._emit(0, "Восстановление только Minecraft / NeoForge…")
                 version_id = self._prepare_runtime(pack)
-                self._emit(34, f"Первая установка файлов FiercyZombi · версия {pack['version']}…")
-                result = self._install_content_once(manifest, stale, warning)
+                result = {
+                    "runtime_repaired_only": True,
+                    "files_downloaded": 0,
+                    "files_updated": 0,
+                    "files_removed": 0,
+                    "files_preserved": 0,
+                    "installation_already_complete": True,
+                }
+                manifest_revision = ""
+            else:
+                self._emit(0, "Получение манифеста FiercyZombi с GitHub…")
+                cache_path = self.game_root / ".fiercy" / "packs" / PACK_ID / PACK_MANIFEST_NAME
+                manifest, stale, warning = fetch_pack_manifest(cache_path, self._session)
+                pack = manifest["pack"]
+                self._checkpoint(0)
+                if self.reset_settings:
+                    result = self._reset_pack_settings(manifest)
+                    version_id = ""
+                else:
+                    version_id = self._prepare_runtime(pack)
+                    self._emit(34, f"Первая установка файлов FiercyZombi · версия {pack['version']}…")
+                    result = self._install_content_once(manifest, stale, warning)
+                result.update({
+                    "manifest_stale": bool(stale),
+                    "manifest_warning": warning,
+                })
+                manifest_revision = manifest["source"]["revision"]
+
             result.update({
                 "pack": pack,
                 "installed_version_id": version_id,
                 "loader_version": pack["loader_version"],
                 "minecraft_version": pack["minecraft_version"],
                 "loader": pack["loader"],
-                "manifest_revision": manifest["source"]["revision"],
+                "manifest_revision": manifest_revision,
             })
             self.completed.emit(result)
         except DownloadCancelled:

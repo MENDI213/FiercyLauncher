@@ -25,14 +25,14 @@ class SmoothScrollArea(QScrollArea):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._wheel_animation = QPropertyAnimation(self.verticalScrollBar(), b"value", self)
-        self._wheel_animation.setDuration(155)
+        self._wheel_animation.setDuration(115)
         self._wheel_animation.setEasingCurve(QEasingCurve.OutCubic)
         self._wheel_target = 0
         self.setFrameShape(QFrame.NoFrame)
         self.setWidgetResizable(True)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.verticalScrollBar().setSingleStep(24)
+        self.verticalScrollBar().setSingleStep(38)
 
     def wheelEvent(self, event):
         bar = self.verticalScrollBar()
@@ -44,7 +44,7 @@ class SmoothScrollArea(QScrollArea):
             if not angle:
                 event.ignore()
                 return
-            distance = (float(angle) / 120.0) * 112.0
+            distance = (float(angle) / 120.0) * 190.0
         current = int(bar.value())
         if self._wheel_animation.state() == QPropertyAnimation.Running:
             current = int(self._wheel_animation.currentValue())
@@ -66,15 +66,15 @@ class SmoothListWidget(QListWidget):
         super().__init__(*args, **kwargs)
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.verticalScrollBar().setSingleStep(22)
+        self.verticalScrollBar().setSingleStep(34)
         self._wheel_animation = QPropertyAnimation(self.verticalScrollBar(), b"value", self)
-        self._wheel_animation.setDuration(145)
+        self._wheel_animation.setDuration(110)
         self._wheel_animation.setEasingCurve(QEasingCurve.OutCubic)
 
     def wheelEvent(self, event):
         bar = self.verticalScrollBar()
         delta = event.pixelDelta().y()
-        distance = float(delta) * 1.15 if delta else (float(event.angleDelta().y()) / 120.0) * 96.0
+        distance = float(delta) * 1.55 if delta else (float(event.angleDelta().y()) / 120.0) * 165.0
         if not distance:
             event.ignore()
             return
@@ -114,6 +114,8 @@ class WheelSafeComboBox(QComboBox):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.setEditable(False)
+        self.setInsertPolicy(QComboBox.NoInsert)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMaxVisibleItems(self.MAX_VISIBLE_ROWS)
         self.setMaxCount(10000)
@@ -133,6 +135,20 @@ class WheelSafeComboBox(QComboBox):
         view.setSelectionMode(QAbstractItemView.SingleSelection)
         self.setView(view)
         self._prepare_popup_frame()
+
+    def mousePressEvent(self, event):
+        # With the compact non-native popup style, a click on the value area
+        # should open the same list as the arrow; it must not look like a text
+        # input that only responds on its narrow right edge.
+        if event.button() == Qt.LeftButton and self.isEnabled() and not self.isEditable():
+            self.showPopup()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def wheelEvent(self, event):
+        # Scrolling a settings page must not silently change a combo's value.
+        event.ignore()
 
     def _popup_container(self):
         """Получает внутренний popup QComboBox, если Qt уже его создал."""

@@ -168,7 +168,11 @@ class AppearanceManager:
             alpha = max(0, min(255, round(255 * percent / 100)))
             return f"rgba({color.red()},{color.green()},{color.blue()},{alpha})"
 
-        window_fill = rgba(p["window"])
+        # The native window / central canvas must always be opaque. Only inner
+        # panels use alpha so a wallpaper may show through cards without ever
+        # exposing the desktop or other applications through the launcher.
+        window_fill = QColor(str(p["window"])).name()
+        window_alt_fill = QColor(str(p["panel_alt"])).name()
         sidebar_bg = rgba(p["sidebar"])
         panel_bg = rgba(p["panel"])
         panel_alt_bg = rgba(p["panel_alt"])
@@ -182,8 +186,10 @@ class AppearanceManager:
             button_bg = p["accent"]
             button_hover = p["accent2"]
         if g["background_gradient"]:
+            # Both gradient stops are fully opaque. `panel_opacity` applies only
+            # to foreground cards/panels and cannot make the whole window glassy.
             window_bg = (f"qlineargradient(x1:0, y1:0, x2:1, y2:1, "
-                         f"stop:0 {window_fill}, stop:1 {panel_alt_bg})")
+                         f"stop:0 {window_fill}, stop:1 {window_alt_fill})")
             hero_bg = (f"qlineargradient(x1:0, y1:0, x2:1, y2:1, "
                         f"stop:0 {panel_alt_bg}, stop:0.58 {panel_bg}, stop:1 {sidebar_bg})")
         else:
@@ -192,7 +198,10 @@ class AppearanceManager:
         return f"""
 * {{ font-family: '{font}', 'Segoe UI', sans-serif; font-size: {round(10*scale)}pt; }}
 QWidget {{ color: {p['text']}; background: transparent; }}
-QMainWindow {{ background: transparent; }}
+QMainWindow {{ background: {window_fill}; }}
+/* Native window background is deliberately opaque. The wallpaper is a child
+   layer inside WindowRoot, so removing it restores the theme instead of exposing
+   the desktop or other applications through the launcher. */
 #WindowRoot {{ background: {window_bg}; border: 1px solid {p['border']}; border-radius: {r_window}px; }}
 #TitleBar {{ background: {sidebar_bg}; border-bottom: 1px solid {p['border']}; border-top-left-radius: {r_window}px; border-top-right-radius: {r_window}px; }}
 #BrandMark {{ background: {button_bg}; color: {p['button_text']}; border-radius: 12px; font-size: {round(17*scale)}pt; font-weight: 900; }}
@@ -298,6 +307,13 @@ QPushButton#ModrinthInstalledButton {{ color: {p['success']}; background: {panel
 QPushButton#ModrinthRetryButton {{ color: {p['danger']}; background: {panel_alt_bg}; border: 1px solid {p['danger']}; border-radius: {r_button}px; padding: {pad}px {pad+7}px; font-weight: 800; }}
 QWidget#ModrinthCatalogContent {{ background: transparent; }}
 QScrollArea#ModrinthCatalogScroll {{ background: transparent; border: 0; }}
+QLineEdit#SettingsSearch {{ background: {input_bg}; border: 1px solid {p['border']}; border-radius: {r_control+4}px; padding: 11px 15px; min-height: 34px; font-size: 11pt; }}
+QLineEdit#SettingsSearch:focus {{ border: 1px solid {p['accent']}; }}
+QTabWidget#SettingsCategoryTabs::pane {{ border: 1px solid {p['border']}; background: transparent; border-radius: {r_card}px; top: -1px; }}
+QTabWidget#SettingsCategoryTabs QTabBar {{ background: transparent; border: 0; }}
+QTabWidget#SettingsCategoryTabs QTabBar::tab {{ background: {panel_alt_bg}; color: {p['muted']}; border: 1px solid {p['border']}; border-radius: {r_button}px; padding: 10px 18px; margin-right: 6px; min-width: 82px; font-weight: 750; }}
+QTabWidget#SettingsCategoryTabs QTabBar::tab:selected {{ background: {button_bg}; color: {p['button_text']}; border-color: {p['accent2']}; font-weight: 900; }}
+QTabWidget#SettingsCategoryTabs QTabBar::tab:hover:!selected {{ color: {p['text']}; border-color: {p['accent']}; }}
 QTabWidget#ProfileContentTabs::pane {{ border: 0; background: {panel_bg}; top: 0; }}
 QTabWidget#ProfileContentTabs QTabBar {{ background: transparent; border: 0; }}
 QTabWidget#ProfileContentTabs QTabBar::tab {{ background: {panel_alt_bg}; color: {p['muted']}; border: 1px solid {p['border']}; padding: 9px 16px; margin-right: 5px; border-top-left-radius: 9px; border-top-right-radius: 9px; }}
@@ -307,6 +323,14 @@ QLabel#ModrinthGalleryImage {{ background: {input_bg}; border: 1px solid {p['bor
 QListWidget#ProfileModsList {{ background: {input_bg}; border: 1px solid {p['border']}; border-radius: {r_card}px; padding: 7px; outline: 0; }}
 QListWidget#ProfileModsList::item {{ background: {panel_bg}; border: 1px solid {p['border']}; border-radius: 8px; margin: 2px 0; padding: 3px; }}
 QListWidget#ProfileModsList::item:selected {{ background: {p['selection']}; border-color: {p['accent']}; color: {p['text']}; }}
+QListWidget#MyProfilesList {{ background: transparent; border: 0; padding: 2px; outline: 0; }}
+QListWidget#MyProfilesList::item {{ background: transparent; border: 0; padding: 2px; margin: 3px 0; }}
+QListWidget#MyProfilesList::item:selected {{ background: transparent; border: 0; }}
+QWidget#MyProfileRow {{ background: {panel_bg}; border: 1px solid {p['border']}; border-radius: 12px; }}
+QLabel#MyProfileGlyph {{ background: {button_bg}; color: {p['button_text']}; border-radius: 10px; font-size: 10pt; font-weight: 900; }}
+QLabel#MyProfileName {{ color: {p['text']}; font-size: 11pt; font-weight: 850; }}
+QLabel#MyProfileInstalled {{ color: {p['success']}; background: {panel_alt_bg}; border: 1px solid {p['success']}; border-radius: 9px; padding: 5px 8px; font-size: 8pt; font-weight: 900; }}
+QLabel#MyProfilePending {{ color: {p['muted']}; background: {panel_alt_bg}; border: 1px solid {p['border']}; border-radius: 9px; padding: 5px 8px; font-size: 8pt; font-weight: 800; }}
 QLabel#InstalledModIcon {{ background: {panel_alt_bg}; border: 1px solid {p['border']}; border-radius: 8px; color: {p['accent2']}; font-size: 8pt; font-weight: 900; }}
 QPushButton#InstalledModTitle {{ text-align: left; color: {p['text']}; background: transparent; border: 0; padding: 5px 8px; font-weight: 800; }}
 QPushButton#InstalledModTitle:hover {{ color: {p['accent2']}; background: {panel_alt_bg}; border-radius: 6px; }}

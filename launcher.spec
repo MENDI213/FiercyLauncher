@@ -12,15 +12,14 @@ hidden = [
     "minecraft_launcher_lib.command", "minecraft_launcher_lib.runtime",
     "minecraft_launcher_lib.mod_loader", "minecraft_launcher_lib.microsoft_account",
     "keyring", "requests", "packaging.version", "psutil",
-    "keyring.backends.Windows", "keyring.backends.SecretService", "pypresence",
+    "keyring.backends.Windows", "keyring.backends.SecretService",
     "ui_controls", "profile_dialog", "mod_service", "modpack_service", "instance_import", "storage_worker", "version_metadata",
-    "activity_drawer", "download_control", "discord_presence", "file_utils",
+    "activity_drawer", "download_control", "file_utils",
     "fiercy_pack", "fiercy_pack_manifest",
     "certifi", "certifi.core", "tls_bootstrap",
 ]
 hidden += collect_submodules("minecraft_launcher_lib")
 hidden += collect_submodules("keyring")
-hidden += collect_submodules("pypresence")
 hidden += certifi_hidden
 data_files = [
     ("assets", "assets"),

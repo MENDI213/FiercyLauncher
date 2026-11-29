@@ -2,10 +2,10 @@
   "schema": 1,
   "launcher": {
     "name": "FiercyLauncher",
-    "latest_version": "1.0.1.5",
+    "latest_version": "1.0.1.6",
     "minimum_version": "1.0.0.8",
     "maintenance_mode": false,
-    "announcement": "FiercyLauncher 1.0.1.5: исправлены фоновые окна, NeoForge CDN и страница FiercyCity.",
+    "announcement": "FiercyLauncher 1.0.1.6: обновлён раздел настроек, список сборок и безопасное обновление официальных файлов модпака.",
     "recommended_minecraft_version": "1.21.1",
     "recommended_loader": "neoforge"
   },

@@ -19,13 +19,13 @@ from pathlib import Path, PurePosixPath
 from packaging.version import InvalidVersion, Version
 import minecraft_launcher_lib as mll
 from PyQt5.QtCore import Qt, QSettings, QTimer, QUrl, QObject, pyqtSignal, QSize, QEvent
-from PyQt5.QtGui import QIcon, QDesktopServices, QColor, QImage, QPixmap, QPainter, QPainterPath, QImageReader, QKeySequence
+from PyQt5.QtGui import QIcon, QDesktopServices, QColor, QImage, QPixmap, QPainter, QPainterPath, QImageReader, QKeySequence, QFontDatabase
 from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QFrame, QLabel, QPushButton, QToolButton, QVBoxLayout,
     QHBoxLayout, QGridLayout, QStackedWidget, QComboBox, QLineEdit, QSpinBox,
     QCheckBox, QProgressBar, QPlainTextEdit, QFileDialog,
     QSizeGrip, QGraphicsDropShadowEffect, QScrollArea, QTabWidget,
-    QColorDialog, QSlider, QFontComboBox, QListWidget, QListWidgetItem, QInputDialog, QScroller,
+    QColorDialog, QSlider, QListWidget, QListWidgetItem, QInputDialog, QScroller,
     QMenu, QButtonGroup, QSizePolicy, QMessageBox, QApplication, QShortcut, QKeySequenceEdit,
 )
 
@@ -38,7 +38,7 @@ from appearance_manager import AppearanceManager, PRESETS, COLOR_LABELS
 from toast_notifications import ToastNotification
 from path_utils import migrate_game_data, resolve_launcher_root, selected_base_from_root
 from version import LAUNCHER_NAME, LAUNCHER_VERSION, GITHUB_API_LATEST
-from ui_controls import (WheelSafeComboBox, WheelSafeFontComboBox, WheelSafeSpinBox, WheelSafeSlider, WheelSafeTabBar, SmoothScrollArea, SmoothListWidget)
+from ui_controls import (WheelSafeComboBox, WheelSafeSpinBox, WheelSafeSlider, WheelSafeTabBar, SmoothScrollArea, SmoothListWidget)
 from mod_service import (list_mod_files, set_mod_enabled, add_local_mods,
                          ModrinthSearchWorker, ModrinthProjectDetailsWorker,
                          ModrinthImageWorker, ModrinthInstallWorker)
@@ -48,7 +48,6 @@ from instance_import import LocalVersionImportWorker
 from storage_worker import StorageMigrationWorker
 from version_metadata import read_version_metadata
 from neoforge_support import find_installed_neoforge_version
-from discord_presence import DiscordPresenceManager
 from modrinth_ui import ModrinthCatalogWidget, ModrinthProjectDetailsDialog
 from activity_drawer import ActivityDrawer
 from download_control import DownloadRateLimiter, DownloadTaskControl
@@ -234,7 +233,12 @@ class LauncherWindow(QMainWindow):
         super().__init__()
         self.settings = QSettings("Fiercy", "FiercyLauncher")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        # The launcher must remain an opaque native window. Only child cards may
+        # be translucent over the selected wallpaper; the desktop/chat behind
+        # the application must never bleed through the entire launcher surface.
+        self.setAttribute(Qt.WA_TranslucentBackground, False)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setAutoFillBackground(True)
         screen = QApplication.primaryScreen()
         available = screen.availableGeometry() if screen is not None else None
         screen_width = available.width() if available is not None else 1366
@@ -295,10 +299,6 @@ class LauncherWindow(QMainWindow):
         self._pending_modpack_download = ""
         self._launch_button_in_use = None
         self._game_process_pid = 0
-        self._discord_game_version = ""
-        self._discord_game_nickname = ""
-        self._discord_game_started_at = 0
-        self.discord_presence = DiscordPresenceManager()
         self.modpack_worker = None
         self._modpack_task_id = ""
         self.local_import_worker = None
@@ -366,12 +366,6 @@ class LauncherWindow(QMainWindow):
         self.apply_theme()
         self._refresh_profiles()
         self._refresh_installed_versions()
-        self._configure_discord_presence()
-        self.discord_monitor_timer = QTimer(self)
-        self.discord_monitor_timer.setInterval(15000)
-        self.discord_monitor_timer.timeout.connect(self._monitor_game_process)
-        self.discord_monitor_timer.start()
-
         self.log_timer = QTimer(self)
         self.log_timer.timeout.connect(self._refresh_logs)
         self.log_timer.start(7000)
@@ -381,6 +375,9 @@ class LauncherWindow(QMainWindow):
     def _build_ui(self):
         root = QWidget()
         root.setObjectName("WindowRoot")
+        root.setAttribute(Qt.WA_StyledBackground, True)
+        root.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        root.setAutoFillBackground(True)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(14, 14, 14, 14)
         outer.setSpacing(0)
@@ -527,8 +524,15 @@ class LauncherWindow(QMainWindow):
             "jvm_arguments": self.jvm_edit.text().strip() if hasattr(self, "jvm_edit") else "",
             "auto_update": self.auto_update_check.isChecked() if hasattr(self, "auto_update_check") else True,
             "show_snapshots": self.show_snapshots_check.isChecked() if hasattr(self, "show_snapshots_check") else False,
-            "discord_enabled": self.discord_presence_check.isChecked() if hasattr(self, "discord_presence_check") else self.settings.value("discord/enabled", False, type=bool),
-            "discord_client_id": self.discord_client_id_edit.text().strip() if hasattr(self, "discord_client_id_edit") else str(self.settings.value("discord/client_id", "")),
+            "minecraft_options": {
+                "render_distance": self.render_distance_spin.value() if hasattr(self, "render_distance_spin") else 12,
+                "simulation_distance": self.simulation_distance_spin.value() if hasattr(self, "simulation_distance_spin") else 8,
+                "max_fps": self.max_fps_spin.value() if hasattr(self, "max_fps_spin") else 120,
+                "graphics_mode": str(self.graphics_mode_combo.currentData() or "1") if hasattr(self, "graphics_mode_combo") else "1",
+                "particles": str(self.particles_combo.currentData() or "0") if hasattr(self, "particles_combo") else "0",
+                "clouds": str(self.clouds_combo.currentData() or "1") if hasattr(self, "clouds_combo") else "1",
+                "vsync": self.vsync_check.isChecked() if hasattr(self, "vsync_check") else True,
+            },
             "hotkeys_enabled": self.hotkeys_enabled_check.isChecked() if hasattr(self, "hotkeys_enabled_check") else self.settings.value("hotkeys/enabled", True, type=bool),
             "hotkeys_advanced": self.advanced_hotkeys_check.isChecked() if hasattr(self, "advanced_hotkeys_check") else self.settings.value("hotkeys/advanced", False, type=bool),
             "hotkey_bindings": {key: editor.keySequence().toString(QKeySequence.PortableText)
@@ -541,6 +545,8 @@ class LauncherWindow(QMainWindow):
         if page is None:
             return
         for widget in page.findChildren(QWidget):
+            if widget.property("settingsTransient"):
+                continue
             if isinstance(widget, QLineEdit):
                 widget.textChanged.connect(self._settings_changed)
             elif isinstance(widget, QSpinBox):
@@ -551,8 +557,6 @@ class LauncherWindow(QMainWindow):
                 widget.toggled.connect(self._settings_changed)
             elif isinstance(widget, QComboBox):
                 widget.currentIndexChanged.connect(self._settings_changed)
-                if isinstance(widget, QFontComboBox):
-                    widget.currentFontChanged.connect(self._settings_changed)
         self._settings_tracking_ready = True
 
     def _settings_changed(self, *_args):
@@ -713,14 +717,33 @@ class LauncherWindow(QMainWindow):
             "Мои сборки",
             "Здесь живут твои сборки. Выбери одну, чтобы управлять её содержимым и запускать игру."
         )
-        row = QHBoxLayout()
+        # Hidden compatibility selector is kept for existing internal workflows;
+        # the visible selector is a proper list of build cards instead of a tiny
+        # drop-down that makes several profiles hard to understand.
         self.profiles_combo = WheelSafeComboBox()
-        self.profiles_combo.setMinimumHeight(42)
+        self.profiles_combo.hide()
         self.profiles_combo.currentIndexChanged.connect(self._profile_page_combo_changed)
-        row.addWidget(self.profiles_combo, 1)
+        self.profiles_list = SmoothListWidget()
+        self.profiles_list.setObjectName("MyProfilesList")
+        self.profiles_list.setSelectionMode(QListWidget.SingleSelection)
+        self.profiles_search_edit = QLineEdit()
+        self.profiles_search_edit.setPlaceholderText("⌕  Найти сборку по названию, Minecraft или загрузчику…")
+        self.profiles_search_edit.setClearButtonEnabled(True)
+        self.profiles_search_edit.textChanged.connect(self._filter_profile_cards)
+        profiles_box.addWidget(self.profiles_search_edit)
+        self.profiles_list.setMinimumHeight(112)
+        self.profiles_list.setMaximumHeight(254)
+        self.profiles_list.setUniformItemSizes(True)
+        self.profiles_list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.profiles_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.profiles_list.itemClicked.connect(self._profile_card_clicked)
+        profiles_box.addWidget(self.profiles_list)
+        row = QHBoxLayout()
+        # Creation already has a persistent action in the workspace toolbar.
+        # Keep the compatibility attribute for old callbacks, but avoid showing
+        # the same action twice inside the selected-profile card.
         self.create_profile_button = self._button("＋ Создать сборку", primary=True)
         self.create_profile_button.clicked.connect(self.create_profile)
-        row.addWidget(self.create_profile_button)
         self.create_profile_button.hide()
         self.rename_profile_button = self._button("Переименовать")
         self.rename_profile_button.clicked.connect(self.rename_profile)
@@ -728,6 +751,7 @@ class LauncherWindow(QMainWindow):
         self.delete_profile_button = self._button("Удалить", danger=True)
         self.delete_profile_button.clicked.connect(self.delete_profile)
         row.addWidget(self.delete_profile_button)
+        row.addStretch(1)
         profiles_box.addLayout(row)
         self.profile_summary_label = QLabel("Сборка не выбрана")
         self.profile_summary_label.setObjectName("StatusText")
@@ -875,45 +899,57 @@ class LauncherWindow(QMainWindow):
             "Установлено в сборке",
             "Управляй модами и переходи к ресурспакам и шейдерам. Изменения затронут только выбранную сборку."
         )
-        mods_row = QHBoxLayout()
+        self.profile_mod_search_edit = QLineEdit()
+        self.profile_mod_search_edit.setPlaceholderText("⌕  Поиск по названию мода или файла…")
+        self.profile_mod_search_edit.setClearButtonEnabled(True)
+        self.profile_mod_search_edit.textChanged.connect(self._filter_profile_mod_list)
+        self.profile_mod_filter_combo = WheelSafeComboBox()
+        self.profile_mod_filter_combo.setEditable(False)
+        self.profile_mod_filter_combo.addItem("Все моды", "all")
+        self.profile_mod_filter_combo.addItem("Только включённые", "enabled")
+        self.profile_mod_filter_combo.addItem("Только отключённые", "disabled")
+        self.profile_mod_filter_combo.setMinimumWidth(190)
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(self.profile_mod_search_edit, 1)
+        filter_row.addWidget(self.profile_mod_filter_combo)
+        mods_box.addLayout(filter_row)
+
         self.profile_mod_list = SmoothListWidget()
         self.profile_mod_list.setObjectName("ProfileModsList")
-        self.profile_mod_list.setMinimumHeight(220)
+        self.profile_mod_list.setMinimumHeight(300)
         self.profile_mod_list.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.profile_mod_list.setSpacing(3)
         self.profile_mod_list.setUniformItemSizes(True)
         self.profile_mod_list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         QScroller.grabGesture(self.profile_mod_list.viewport(), QScroller.TouchGesture)
         self.profile_mod_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.profile_mod_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.profile_mod_list.customContextMenuRequested.connect(self._show_mod_context_menu)
-        self.profile_mod_list.setSpacing(2)
-        mods_row.addWidget(self.profile_mod_list, 1)
-        mod_buttons = QVBoxLayout()
-        refresh_mods = self._button("Обновить список")
+        mods_box.addWidget(self.profile_mod_list, 1)
+
+        tools_grid = QGridLayout()
+        tools_grid.setHorizontalSpacing(8)
+        tools_grid.setVerticalSpacing(8)
+        refresh_mods = self._button("↻  Обновить список")
         refresh_mods.clicked.connect(self._refresh_mod_list)
-        mod_buttons.addWidget(refresh_mods)
-        add_mods = self._button("Добавить .jar")
+        add_mods = self._button("＋  Добавить .jar", primary=True)
         add_mods.clicked.connect(self.add_local_mod_files)
-        mod_buttons.addWidget(add_mods)
         toggle_mod = self._button("Включить / отключить")
         toggle_mod.clicked.connect(self.toggle_selected_mod)
-        mod_buttons.addWidget(toggle_mod)
         remove_mod = self._button("Удалить мод", danger=True)
         remove_mod.clicked.connect(self.remove_selected_mod)
-        mod_buttons.addWidget(remove_mod)
-        open_mods = self._button("Папка mods")
+        open_mods = self._button("📁  Папка mods")
         open_mods.clicked.connect(lambda: self._open_profile_subfolder("mods"))
-        mod_buttons.addWidget(open_mods)
         open_resources = self._button("Ресурспаки")
         open_resources.clicked.connect(lambda: self._open_profile_subfolder("resourcepacks"))
-        mod_buttons.addWidget(open_resources)
         open_shaders = self._button("Шейдеры")
         open_shaders.clicked.connect(lambda: self._open_profile_subfolder("shaderpacks"))
-        mod_buttons.addWidget(open_shaders)
-        mod_buttons.addStretch(1)
-        mods_row.addLayout(mod_buttons)
-        mods_box.addLayout(mods_row)
+        for index, button in enumerate((refresh_mods, add_mods, toggle_mod, remove_mod,
+                                        open_mods, open_resources, open_shaders)):
+            row, column = divmod(index, 4)
+            button.setMinimumHeight(38)
+            tools_grid.addWidget(button, row, column)
+        mods_box.addLayout(tools_grid)
+        self.profile_mod_filter_combo.currentIndexChanged.connect(self._filter_profile_mod_list)
         self.mod_count_label = QLabel("Список модов пуст")
         self.mod_count_label.setObjectName("Muted")
         mods_box.addWidget(self.mod_count_label)
@@ -1155,182 +1191,247 @@ class LauncherWindow(QMainWindow):
             self.ram_value_label.setText(f"{int(gigabytes)} ГБ  ·  {int(gigabytes) * 1024} МБ")
 
     def _build_settings_page(self):
-        scroll, layout = self._scroll_page()
-        layout.addWidget(self._heading(
-            "ПАРАМЕТРЫ ЛАУНЧЕРА", "Настройки",
-            "Изменения можно предварительно смотреть сразу. Чтобы выйти из настроек, сначала сохрани их — иначе они останутся черновиком."
+        scroll, outer_layout = self._scroll_page()
+        outer_layout.addWidget(self._heading(
+            "ПАРАМЕТРЫ FIERCY", "Настройки",
+            "Настрой лаунчер, Minecraft и внешний вид отдельно. Изменения применяются после сохранения."
         ))
 
-        card, box = self._section_card("Папка данных игры и лаунчера",
-                                       "Выбери родительскую папку. Внутри автоматически будет создана FiercyLauncher — например D:\\dodo\\FiercyLauncher.")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(11)
-        grid.addWidget(QLabel("Родительская папка"), 0, 0)
+        self.settings_search_edit = QLineEdit()
+        self.settings_search_edit.setObjectName("SettingsSearch")
+        self.settings_search_edit.setProperty("settingsTransient", True)
+        self.settings_search_edit.setPlaceholderText("⌕  Найти настройку: память, Java, графика, шрифт, папка…")
+        self.settings_search_edit.setClearButtonEnabled(True)
+        self.settings_search_edit.textChanged.connect(self._filter_settings_cards)
+        outer_layout.addWidget(self.settings_search_edit)
+
+        self.settings_tabs = QTabWidget()
+        self.settings_tabs.setObjectName("SettingsCategoryTabs")
+        self.settings_tabs.setDocumentMode(True)
+        self.settings_tabs.setTabBar(WheelSafeTabBar(self.settings_tabs))
+        outer_layout.addWidget(self.settings_tabs, 1)
+
+        def make_category(title: str):
+            page = QWidget()
+            page_layout = QVBoxLayout(page)
+            page_layout.setContentsMargins(8, 12, 8, 12)
+            page_layout.setSpacing(12)
+            self.settings_tabs.addTab(page, title)
+            return page_layout
+
+        launcher_layout = make_category("Лаунчер")
+        minecraft_layout = make_category("Minecraft")
+        appearance_layout = make_category("Внешний вид")
+        controls_layout = make_category("Управление")
+        self._settings_search_targets = []
+        self._settings_search_empty = []
+
+        def add_card(target_layout, card, category_index: int, keywords: str):
+            target_layout.addWidget(card)
+            self._settings_search_targets.append((card, category_index, keywords.casefold()))
+
+        # ── Launcher storage ──────────────────────────────────────────────
+        storage_card, storage_box = self._section_card(
+            "Папка данных и расположение лаунчера",
+            "Выбери родительскую папку. Внутри будет создан каталог FiercyLauncher. Перенос существующих профилей и миров выполняется безопасно, без удаления старых данных."
+        )
+        storage_grid = QGridLayout()
+        storage_grid.setHorizontalSpacing(12)
+        storage_grid.setVerticalSpacing(10)
+        storage_grid.addWidget(QLabel("Родительская папка"), 0, 0)
         self.game_dir_edit = QLineEdit(str(selected_base_from_root(self.game_root)))
         self.game_dir_edit.setPlaceholderText(r"Например D:\Games")
-        grid.addWidget(self.game_dir_edit, 0, 1)
+        storage_grid.addWidget(self.game_dir_edit, 0, 1)
         browse_game = self._button("Выбрать папку")
         browse_game.clicked.connect(self._browse_game_dir)
-        grid.addWidget(browse_game, 0, 2)
-        self.resolved_root_label = QLabel(f"Будет использоваться: {self.game_root}")
+        storage_grid.addWidget(browse_game, 0, 2)
+        self.resolved_root_label = QLabel(f"Используется: {self.game_root}")
         self.resolved_root_label.setObjectName("Muted")
         self.resolved_root_label.setWordWrap(True)
-        grid.addWidget(self.resolved_root_label, 1, 1, 1, 2)
-        launcher_location = QLabel(
-            "В portable EXE-версии файлы приложения будут скопированы в эту же FiercyLauncher и откроется новая копия. Существующие игровые профили, миры и библиотеки сначала переносятся в новый корень. При запуске из Python создаётся только папка данных.")
-        launcher_location.setObjectName("Muted")
-        launcher_location.setWordWrap(True)
-        grid.addWidget(launcher_location, 2, 1, 1, 2)
-        grid.addWidget(QLabel("Java (необязательно)"), 3, 0)
+        storage_grid.addWidget(self.resolved_root_label, 1, 1, 1, 2)
+        location_hint = QLabel(
+            "В portable EXE-версии программа установится в выбранный каталог. Игровые библиотеки, профили и сохранения будут перенесены в новый корень."
+        )
+        location_hint.setObjectName("Muted")
+        location_hint.setWordWrap(True)
+        storage_grid.addWidget(location_hint, 2, 1, 1, 2)
+        storage_box.addLayout(storage_grid)
+        add_card(launcher_layout, storage_card, 0, "папка каталог данные хранилище расположение диск путь перенос лаунчер")
+
+        updates_card, updates_box = self._section_card(
+            "Обновления FiercyLauncher",
+            "Проверка GitHub Releases происходит до открытия главного окна. Архив сверяется по SHA-256, затем применяется отдельным помощником обновления."
+        )
+        self.auto_update_check = QCheckBox("Автоматически скачивать и устанавливать новые версии")
+        self.auto_update_check.setChecked(self.settings.value("updates/auto_install", True, type=bool))
+        updates_box.addWidget(self.auto_update_check)
+        add_card(launcher_layout, updates_card, 0, "обновления версия github releases автоматическое обновление лаунчер")
+
+        discord_card, discord_box = self._section_card(
+            "Discord — игровая активность",
+            "Без Rich Presence, Application ID и дополнительных данных. Discord может показывать «Играет в FiercyLauncher», когда зарегистрированное приложение запущено."
+        )
+        discord_hint = QLabel(
+            "Один раз добавь FiercyLauncher.exe в Discord → Зарегистрированные игры. "
+            "После этого Discord сам будет определять запущенный лаунчер и показывать только его название. "
+            "В исходном запуске через Python Discord увидит python.exe — для красивого статуса используй EXE-версию."
+        )
+        discord_hint.setObjectName("Muted")
+        discord_hint.setWordWrap(True)
+        discord_box.addWidget(discord_hint)
+        discord_button = self._button("Открыть настройки игровой активности Discord", primary=True)
+        discord_button.clicked.connect(self.open_discord_games_settings)
+        discord_box.addWidget(discord_button, 0, Qt.AlignLeft)
+        add_card(launcher_layout, discord_card, 0, "discord игра активность зарегистрированные игры статус название")
+
+        # ── Minecraft runtime ─────────────────────────────────────────────
+        java_card, java_box = self._section_card(
+            "Java и оперативная память",
+            "Для Minecraft 1.21.x нужна Java 21. Оставь поле Java пустым, чтобы лаунчер сам выбрал или установил подходящий runtime."
+        )
+        java_grid = QGridLayout()
+        java_grid.setHorizontalSpacing(12)
+        java_grid.setVerticalSpacing(10)
+        java_grid.addWidget(QLabel("Java (необязательно)"), 0, 0)
         self.java_edit = QLineEdit(str(self.settings.value("game/java_path", "")))
-        self.java_edit.setPlaceholderText("Пусто — лаунчер сам установит нужную Java")
-        grid.addWidget(self.java_edit, 3, 1)
+        self.java_edit.setPlaceholderText("Автоматический выбор Java — рекомендуется")
+        java_grid.addWidget(self.java_edit, 0, 1)
         browse_java = self._button("Обзор")
         browse_java.clicked.connect(self._browse_java)
-        grid.addWidget(browse_java, 3, 2)
-        grid.addWidget(QLabel("Оперативная память"), 4, 0)
-        ram_box = QWidget()
-        ram_layout = QVBoxLayout(ram_box)
-        ram_layout.setContentsMargins(0, 0, 0, 0)
-        ram_layout.setSpacing(4)
+        java_grid.addWidget(browse_java, 0, 2)
+        java_box.addLayout(java_grid)
+
         total_gb = max(4, int(psutil.virtual_memory().total // (1024 ** 3)))
         max_ram_gb = max(2, min(64, total_gb - 2))
+        ram_holder = QWidget()
+        ram_layout = QVBoxLayout(ram_holder)
+        ram_layout.setContentsMargins(0, 4, 0, 0)
+        ram_layout.setSpacing(8)
+        ram_header = QHBoxLayout()
+        ram_header.addWidget(QLabel("Выделенная память"), 1)
+        self.ram_value_label = QLabel()
+        self.ram_value_label.setObjectName("StatusText")
+        ram_header.addWidget(self.ram_value_label)
+        ram_layout.addLayout(ram_header)
         self.ram_slider = WheelSafeSlider(Qt.Horizontal)
         self.ram_slider.setRange(2, max_ram_gb)
         self.ram_slider.setSingleStep(1)
         self.ram_slider.setPageStep(2)
         self.ram_slider.setTickInterval(2)
         self.ram_slider.setTickPosition(QSlider.TicksBelow)
-        saved_ram = int(self.settings.value("game/ram", min(4, max_ram_gb)))
+        saved_ram = int(self.settings.value("game/ram", min(6, max_ram_gb)))
         self.ram_slider.setValue(max(2, min(max_ram_gb, saved_ram)))
-        self.ram_value_label = QLabel()
-        self.ram_value_label.setObjectName("StatusText")
         self.ram_slider.valueChanged.connect(self._update_ram_label)
         ram_layout.addWidget(self.ram_slider)
-        ram_layout.addWidget(self.ram_value_label)
-        marks = QLabel(f"2 ГБ     4 ГБ     6 ГБ     8 ГБ     …     максимум {max_ram_gb} ГБ")
-        marks.setObjectName("Muted")
-        ram_layout.addWidget(marks)
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(QLabel("Быстрый выбор:"))
+        for gigabytes in (2, 4, 6, 8, 12, 16, 24):
+            if gigabytes > max_ram_gb:
+                continue
+            preset = self._button(f"{gigabytes} ГБ")
+            preset.setMinimumHeight(30)
+            preset.clicked.connect(lambda _checked=False, value=gigabytes: self.ram_slider.setValue(value))
+            preset_row.addWidget(preset)
+        preset_row.addStretch(1)
+        ram_layout.addLayout(preset_row)
+        ram_hint = QLabel(f"Доступно физически: {total_gb} ГБ · резерв для Windows: минимум 2 ГБ · максимум лаунчера: {max_ram_gb} ГБ")
+        ram_hint.setObjectName("Muted")
+        ram_hint.setWordWrap(True)
+        ram_layout.addWidget(ram_hint)
         self._update_ram_label(self.ram_slider.value())
-        grid.addWidget(ram_box, 4, 1, 1, 2)
-        self.auto_java_check = QCheckBox("Автоматически устанавливать Java нужной версии при установке каждой сборки")
+        java_box.addWidget(ram_holder)
+        self.auto_java_check = QCheckBox("Автоматически устанавливать Java нужной версии для каждой сборки")
         self.auto_java_check.setChecked(self.settings.value("game/auto_java", True, type=bool))
-        grid.addWidget(self.auto_java_check, 5, 1, 1, 2)
-        box.addLayout(grid)
-        layout.addWidget(card)
+        java_box.addWidget(self.auto_java_check)
+        add_card(minecraft_layout, java_card, 1, "java память ram гигабайты оперативная память runtime выделение")
 
-        jvm_card, jvm_box = self._section_card("Дополнительные JVM-аргументы",
-                                               "Память регулируется выше. Сюда добавляй только дополнительные параметры JVM.")
+        jvm_card, jvm_box = self._section_card(
+            "Дополнительные JVM-аргументы",
+            "Не указывай здесь -Xmx — память регулируется ползунком выше. Добавляй только параметры, назначение которых понимаешь."
+        )
         self.jvm_edit = QLineEdit(str(self.settings.value("game/jvm_arguments", "")))
-        self.jvm_edit.setPlaceholderText("-XX:+UseG1GC -XX:+UnlockExperimentalVMOptions")
+        self.jvm_edit.setPlaceholderText("Например: -XX:+UseG1GC -XX:+UnlockExperimentalVMOptions")
         jvm_box.addWidget(self.jvm_edit)
-        layout.addWidget(jvm_card)
+        add_card(minecraft_layout, jvm_card, 1, "jvm аргументы java параметры производительность сборщик мусора")
 
-        updates_card, updates_box = self._section_card(
-            "Обновления FiercyLauncher",
-            "При включённой настройке FiercyLauncher проверяет GitHub Releases ещё в маленьком стартовом окне, скачивает обновление ускоренно, проверяет SHA-256 и перезапускается уже с новой версией — основное окно не открывается до завершения обновления."
+        graphics_card, graphics_box = self._section_card(
+            "Графика и производительность Minecraft",
+            "Настройки сохраняются в options.txt выбранной сборки. Другие параметры и пользовательские строки файла сохраняются без изменений."
         )
-        self.auto_update_check = QCheckBox("Автоматически скачивать и устанавливать обновления GitHub")
-        self.auto_update_check.setChecked(self.settings.value("updates/auto_install", True, type=bool))
-        updates_box.addWidget(self.auto_update_check)
-        layout.addWidget(updates_card)
-
-        discord_card, discord_box = self._section_card(
-            "Discord",
-            "Показывать Minecraft-статус через Discord Rich Presence. Для этого нужен настоящий Application ID приложения FiercyLauncher."
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(QLabel("Готовый профиль"))
+        self.graphics_preset_combo = WheelSafeComboBox()
+        self.graphics_preset_combo.addItem("Сбалансированный", "balanced")
+        self.graphics_preset_combo.addItem("Производительность", "performance")
+        self.graphics_preset_combo.addItem("Качество", "quality")
+        preset_row.addWidget(self.graphics_preset_combo)
+        preset_row.addStretch(1)
+        graphics_box.addLayout(preset_row)
+        graphics_grid = QGridLayout()
+        graphics_grid.setHorizontalSpacing(14)
+        graphics_grid.setVerticalSpacing(10)
+        self.render_distance_spin = WheelSafeSpinBox()
+        self.render_distance_spin.setRange(2, 32)
+        self.simulation_distance_spin = WheelSafeSpinBox()
+        self.simulation_distance_spin.setRange(2, 32)
+        self.max_fps_spin = WheelSafeSpinBox()
+        self.max_fps_spin.setRange(30, 260)
+        self.max_fps_spin.setSpecialValueText("30")
+        self.graphics_mode_combo = WheelSafeComboBox()
+        for label, value in (("Быстро", "0"), ("Красиво", "1"), ("Великолепно", "2")):
+            self.graphics_mode_combo.addItem(label, value)
+        self.particles_combo = WheelSafeComboBox()
+        for label, value in (("Все", "0"), ("Уменьшено", "1"), ("Минимум", "2")):
+            self.particles_combo.addItem(label, value)
+        self.clouds_combo = WheelSafeComboBox()
+        for label, value in (("Выкл.", "0"), ("Быстро", "1"), ("Красиво", "2")):
+            self.clouds_combo.addItem(label, value)
+        self.vsync_check = QCheckBox("Вертикальная синхронизация (VSync)")
+        self.vsync_check.setChecked(True)
+        graphics_grid.addWidget(QLabel("Дальность прорисовки"), 0, 0)
+        graphics_grid.addWidget(self.render_distance_spin, 0, 1)
+        graphics_grid.addWidget(QLabel("Дальность симуляции"), 0, 2)
+        graphics_grid.addWidget(self.simulation_distance_spin, 0, 3)
+        graphics_grid.addWidget(QLabel("Ограничение FPS"), 1, 0)
+        graphics_grid.addWidget(self.max_fps_spin, 1, 1)
+        graphics_grid.addWidget(QLabel("Графика"), 1, 2)
+        graphics_grid.addWidget(self.graphics_mode_combo, 1, 3)
+        graphics_grid.addWidget(QLabel("Частицы"), 2, 0)
+        graphics_grid.addWidget(self.particles_combo, 2, 1)
+        graphics_grid.addWidget(QLabel("Облака"), 2, 2)
+        graphics_grid.addWidget(self.clouds_combo, 2, 3)
+        graphics_grid.addWidget(self.vsync_check, 3, 0, 1, 2)
+        graphics_box.addLayout(graphics_grid)
+        graphics_hint = QLabel(
+            "Производительность: 8 чанков, короткая симуляция, быстрые облака/частицы. "
+            "Качество: больше чанков и полный визуальный эффект. Это стандартные параметры Minecraft; сторонние моды оптимизации не устанавливаются автоматически."
         )
-        self.discord_presence_check = QCheckBox("Включить Rich Presence во время игры")
-        self.discord_presence_check.setChecked(self.settings.value("discord/enabled", False, type=bool))
-        discord_box.addWidget(self.discord_presence_check)
-        client_id_row = QHBoxLayout()
-        client_id_row.addWidget(QLabel("Application ID"))
-        self.discord_client_id_edit = QLineEdit(str(self.settings.value("discord/client_id", "")))
-        self.discord_client_id_edit.setPlaceholderText("Настоящий ID приложения Discord — не тестовый номер")
-        client_id_row.addWidget(self.discord_client_id_edit, 1)
-        discord_box.addLayout(client_id_row)
-        discord_hint = QLabel(
-            "Для статуса «Играет в Minecraft» укажи Application ID своего Discord-приложения. "
-            "Без него можно зарегистрировать EXE в Discord → Зарегистрированные игры."
-        )
-        discord_hint.setObjectName("Muted")
-        discord_hint.setWordWrap(True)
-        discord_box.addWidget(discord_hint)
-        discord_button = self._button("Настройки активности Discord")
-        discord_button.clicked.connect(self.open_discord_games_settings)
-        discord_box.addWidget(discord_button, 0, Qt.AlignLeft)
-        layout.addWidget(discord_card)
-
-        hotkeys_card, hotkeys_box = self._section_card(
-            "Горячие клавиши",
-            "Базовые действия работают всегда, когда настройка включена: Esc закрывает открытые панели, боковая кнопка мыши «Назад» возвращает на предыдущий экран, «Вперёд» — на следующий. Расширенные сочетания можно переназначить ниже."
-        )
-        self.hotkeys_enabled_check = QCheckBox("Включить горячие клавиши (Esc и боковые кнопки мыши)")
-        self.hotkeys_enabled_check.setChecked(self.settings.value("hotkeys/enabled", True, type=bool))
-        hotkeys_box.addWidget(self.hotkeys_enabled_check)
-        self.advanced_hotkeys_check = QCheckBox("Включить расширенные горячие клавиши и их настройку")
-        self.advanced_hotkeys_check.setChecked(self.settings.value("hotkeys/advanced", False, type=bool))
-        self.advanced_hotkeys_check.setEnabled(self.hotkeys_enabled_check.isChecked())
-        hotkeys_box.addWidget(self.advanced_hotkeys_check)
-        hotkey_specs = (
-            ("page_game", "Открыть раздел «Игра»", "Ctrl+1"),
-            ("page_mods", "Открыть раздел «Моды и сборки»", "Ctrl+2"),
-            ("page_city", "Открыть раздел «FiercyCity»", "Ctrl+3"),
-            ("page_settings", "Открыть раздел «Настройки»", "Ctrl+4"),
-            ("page_updates", "Открыть раздел «Обновления и логи»", "Ctrl+5"),
-            ("launch", "Запустить выбранную игру", "F5"),
-            ("downloads", "Открыть центр загрузок", "Ctrl+J"),
-            ("notifications", "Открыть уведомления", "Ctrl+Shift+N"),
-            ("search", "Перейти к поиску модов", "Ctrl+F"),
-            ("back", "Назад по разделам", "Alt+Left"),
-            ("forward", "Вперёд по разделам", "Alt+Right"),
-        )
-        hotkeys_grid = QGridLayout()
-        hotkeys_grid.setHorizontalSpacing(14)
-        hotkeys_grid.setVerticalSpacing(8)
-        self.hotkey_edits = {}
-        for index, (key, label, default_sequence) in enumerate(hotkey_specs):
-            row, column = divmod(index, 2)
-            holder = QWidget()
-            holder_layout = QVBoxLayout(holder)
-            holder_layout.setContentsMargins(0, 0, 0, 0)
-            holder_layout.setSpacing(3)
-            holder_layout.addWidget(QLabel(label))
-            editor = QKeySequenceEdit()
-            stored = str(self.settings.value(f"hotkeys/{key}", default_sequence))
-            editor.setKeySequence(QKeySequence(stored))
-            editor.setToolTip("Кликни по полю и нажми новое сочетание клавиш. Пустое поле отключает действие.")
-            editor.setEnabled(self.hotkeys_enabled_check.isChecked() and self.advanced_hotkeys_check.isChecked())
-            editor.keySequenceChanged.connect(self._hotkey_key_changed)
-            self.hotkey_edits[key] = editor
-            holder_layout.addWidget(editor)
-            hotkeys_grid.addWidget(holder, row, column)
-        hotkeys_box.addLayout(hotkeys_grid)
-        hotkeys_hint = QLabel("Расширенные сочетания действуют только при включённых обеих настройках. F5 запускает игру с главной страницы; Ctrl+1…5 переключают разделы.")
-        hotkeys_hint.setObjectName("Muted")
-        hotkeys_hint.setWordWrap(True)
-        hotkeys_box.addWidget(hotkeys_hint)
-        self.hotkeys_enabled_check.toggled.connect(self._hotkeys_master_changed)
-        self.advanced_hotkeys_check.toggled.connect(self._hotkeys_advanced_changed)
-        layout.addWidget(hotkeys_card)
+        graphics_hint.setObjectName("Muted")
+        graphics_hint.setWordWrap(True)
+        graphics_box.addWidget(graphics_hint)
+        self.graphics_preset_combo.currentIndexChanged.connect(self._apply_graphics_preset)
+        self._load_minecraft_options()
+        add_card(minecraft_layout, graphics_card, 1, "minecraft графика fps чанки прорисовка симуляция частицы облака vsync производительность оптимизация")
 
         versions_card, versions_box = self._section_card(
             "Список версий Minecraft",
-            "Снапшоты, тестовые сборки и предварительные версии скрыты по умолчанию. Их можно включить здесь, когда понадобится."
+            "Снапшоты, тестовые сборки и предварительные версии скрыты по умолчанию."
         )
         self.show_snapshots_check = QCheckBox("Показывать снапшоты и предварительные версии Minecraft")
         self.show_snapshots_check.setChecked(self.settings.value("versions/show_snapshots", False, type=bool))
         self.show_snapshots_check.toggled.connect(self._version_snapshot_setting_changed)
         versions_box.addWidget(self.show_snapshots_check)
-        layout.addWidget(versions_card)
+        add_card(minecraft_layout, versions_card, 1, "версия minecraft snapshot снапшоты предварительные версии")
 
+        # ── Appearance ────────────────────────────────────────────────────
         appearance_card, appearance_box = self._section_card(
-            "Полная персонализация интерфейса",
-            "Цвета и размеры применяются как предварительный просмотр. В постоянные настройки они попадут только после нажатия «Сохранить все настройки»."
+            "Тема и персонализация",
+            "Цвета и размеры применяются как предварительный просмотр. Постоянно изменения сохраняются кнопкой внизу страницы."
         )
         preset_row = QHBoxLayout()
         preset_row.addWidget(QLabel("Готовый стиль"))
         self.theme_combo = WheelSafeComboBox()
+        self.theme_combo.setEditable(False)
         for label, value in (("Глубокая ночь", "dark"), ("Светлая", "light"), ("Neon", "neon"),
                              ("Emerald", "emerald"), ("Crimson", "crimson"), ("Ocean", "ocean"),
                              ("Мой стиль", "custom")):
@@ -1339,7 +1440,6 @@ class LauncherWindow(QMainWindow):
         pos = self.theme_combo.findData(current_mode)
         self.theme_combo.setCurrentIndex(max(0, pos))
         self.theme_combo.currentIndexChanged.connect(self._appearance_preset_changed)
-        self._refresh_appearance_color_buttons()
         preset_row.addWidget(self.theme_combo)
         preset_row.addStretch(1)
         appearance_box.addLayout(preset_row)
@@ -1399,7 +1499,7 @@ class LauncherWindow(QMainWindow):
             self.appearance_sliders[key] = slider
             sliders_grid.addWidget(holder, row, col)
         appearance_box.addLayout(sliders_grid)
-        opacity_note = QLabel("35% — панели сильнее просвечивают фон · 100% — панели почти непрозрачные.")
+        opacity_note = QLabel("Непрозрачность относится к внутренним карточкам. Само окно FiercyLauncher остаётся полностью непрозрачным.")
         opacity_note.setObjectName("Muted")
         opacity_note.setWordWrap(True)
         appearance_box.addWidget(opacity_note)
@@ -1417,52 +1517,259 @@ class LauncherWindow(QMainWindow):
         self.shadows_check.setChecked(bool(self.appearance_geometry.get("shadows", True)))
         self.shadows_check.toggled.connect(self._appearance_adjusted)
         options_row.addWidget(self.shadows_check)
-        self.low_effects_check = QCheckBox("Режим слабого ПК (меньше анимаций и эффектов)")
+        self.low_effects_check = QCheckBox("Режим слабого ПК")
         self.low_effects_check.setChecked(bool(self.appearance_geometry.get("low_effects", True)))
         self.low_effects_check.toggled.connect(self._appearance_adjusted)
         options_row.addWidget(self.low_effects_check)
         options_row.addStretch(1)
         appearance_box.addLayout(options_row)
+
         wallpaper_row = QHBoxLayout()
         wallpaper_row.addWidget(QLabel("Фоновое изображение"))
         self.background_image_label = QLabel("Стандартный фон Fiercy")
         self.background_image_label.setObjectName("Muted")
         self.background_image_label.setWordWrap(True)
         wallpaper_row.addWidget(self.background_image_label, 1)
-        choose_background = self._button("Выбрать свою фотографию")
+        choose_background = self._button("Выбрать изображение")
         choose_background.clicked.connect(self.choose_background_image)
         wallpaper_row.addWidget(choose_background)
         clear_background = self._button("Убрать фото", danger=True)
         clear_background.clicked.connect(self.clear_background_image)
         wallpaper_row.addWidget(clear_background)
         appearance_box.addLayout(wallpaper_row)
+
         font_row = QHBoxLayout()
         font_row.addWidget(QLabel("Шрифт интерфейса"))
-        self.font_combo = WheelSafeFontComboBox()
-        self.font_combo.setCurrentFont(__import__('PyQt5.QtGui', fromlist=['QFont']).QFont(
-            str(self.appearance_geometry.get("font_family", "Segoe UI"))))
-        self.font_combo.currentFontChanged.connect(lambda _font: self._appearance_adjusted())
+        self.font_combo = WheelSafeComboBox()
+        self.font_combo.setEditable(False)
+        self.font_combo.setMinimumWidth(240)
+        self.font_combo.addItems(sorted(set(QFontDatabase().families()), key=str.casefold))
+        wanted_font = str(self.appearance_geometry.get("font_family", "Segoe UI"))
+        font_index = self.font_combo.findText(wanted_font, Qt.MatchFixedString)
+        if font_index < 0:
+            self.font_combo.addItem(wanted_font)
+            font_index = self.font_combo.findText(wanted_font, Qt.MatchFixedString)
+        self.font_combo.setCurrentIndex(max(0, font_index))
+        self.font_combo.currentIndexChanged.connect(lambda _index: self._appearance_adjusted())
         font_row.addWidget(self.font_combo)
+        font_row.addStretch(1)
         appearance_box.addLayout(font_row)
+
         action_row = QHBoxLayout()
         reset_appearance = self._button("Сбросить стиль")
         reset_appearance.clicked.connect(self._reset_appearance)
         action_row.addWidget(reset_appearance)
         action_row.addStretch(1)
         appearance_box.addLayout(action_row)
-        layout.addWidget(appearance_card)
+        add_card(appearance_layout, appearance_card, 2, "внешний вид тема стиль цвета акцент градиент скругление плотность фон изображение wallpaper шрифт opacity тени")
+
+        # ── Controls and hotkeys ──────────────────────────────────────────
+        hotkeys_card, hotkeys_box = self._section_card(
+            "Горячие клавиши",
+            "Esc закрывает открытые панели, боковая кнопка мыши «Назад» возвращает на предыдущий экран. Дополнительные сочетания можно переназначить."
+        )
+        self.hotkeys_enabled_check = QCheckBox("Включить горячие клавиши")
+        self.hotkeys_enabled_check.setChecked(self.settings.value("hotkeys/enabled", True, type=bool))
+        hotkeys_box.addWidget(self.hotkeys_enabled_check)
+        self.advanced_hotkeys_check = QCheckBox("Включить расширенные горячие клавиши и их настройку")
+        self.advanced_hotkeys_check.setChecked(self.settings.value("hotkeys/advanced", False, type=bool))
+        self.advanced_hotkeys_check.setEnabled(self.hotkeys_enabled_check.isChecked())
+        hotkeys_box.addWidget(self.advanced_hotkeys_check)
+        hotkey_specs = (
+            ("page_game", "Открыть раздел «Игра»", "Ctrl+1"),
+            ("page_mods", "Открыть раздел «Моды и сборки»", "Ctrl+2"),
+            ("page_city", "Открыть раздел «FiercyCity»", "Ctrl+3"),
+            ("page_settings", "Открыть раздел «Настройки»", "Ctrl+4"),
+            ("page_updates", "Открыть раздел «Обновления и логи»", "Ctrl+5"),
+            ("launch", "Запустить выбранную игру", "F5"),
+            ("downloads", "Открыть центр загрузок", "Ctrl+J"),
+            ("notifications", "Открыть уведомления", "Ctrl+Shift+N"),
+            ("search", "Перейти к поиску модов", "Ctrl+F"),
+            ("back", "Назад по разделам", "Alt+Left"),
+            ("forward", "Вперёд по разделам", "Alt+Right"),
+        )
+        hotkeys_grid = QGridLayout()
+        hotkeys_grid.setHorizontalSpacing(14)
+        hotkeys_grid.setVerticalSpacing(8)
+        self.hotkey_edits = {}
+        for index, (key, label, default_sequence) in enumerate(hotkey_specs):
+            row, column = divmod(index, 2)
+            holder = QWidget()
+            holder_layout = QVBoxLayout(holder)
+            holder_layout.setContentsMargins(0, 0, 0, 0)
+            holder_layout.setSpacing(3)
+            holder_layout.addWidget(QLabel(label))
+            editor = QKeySequenceEdit()
+            stored = str(self.settings.value(f"hotkeys/{key}", default_sequence))
+            editor.setKeySequence(QKeySequence(stored))
+            editor.setToolTip("Кликни по полю и нажми новое сочетание клавиш. Пустое поле отключает действие.")
+            editor.setEnabled(self.hotkeys_enabled_check.isChecked() and self.advanced_hotkeys_check.isChecked())
+            editor.keySequenceChanged.connect(self._hotkey_key_changed)
+            self.hotkey_edits[key] = editor
+            holder_layout.addWidget(editor)
+            hotkeys_grid.addWidget(holder, row, column)
+        hotkeys_box.addLayout(hotkeys_grid)
+        self.hotkeys_enabled_check.toggled.connect(self._hotkeys_master_changed)
+        self.advanced_hotkeys_check.toggled.connect(self._hotkeys_advanced_changed)
+        add_card(controls_layout, hotkeys_card, 3, "горячие клавиши клавиатура управление сочетания ctrl esc мышь")
+
+        for tab_index in range(self.settings_tabs.count()):
+            empty = QLabel("Ничего не найдено в этой категории. Измени поисковый запрос.")
+            empty.setObjectName("Muted")
+            empty.setAlignment(Qt.AlignCenter)
+            self.settings_tabs.widget(tab_index).layout().addWidget(empty)
+            empty.hide()
+            self._settings_search_empty.append(empty)
+            self.settings_tabs.widget(tab_index).layout().addStretch(1)
 
         save_row = QHBoxLayout()
-        self.settings_dirty_label = QLabel("Все изменения будут применены после сохранения")
+        self.settings_dirty_label = QLabel("Все настройки сохранены")
         self.settings_dirty_label.setObjectName("Muted")
         save_row.addWidget(self.settings_dirty_label)
         save_row.addStretch(1)
         self.save_settings_button = self._button("Сохранить все настройки", primary=True)
         self.save_settings_button.clicked.connect(self.save_settings)
         save_row.addWidget(self.save_settings_button)
-        layout.addLayout(save_row)
-        layout.addStretch(1)
+        outer_layout.addLayout(save_row)
+        self._refresh_appearance_color_buttons()
+        self._refresh_background_image_preview()
         return scroll
+
+    def _filter_settings_cards(self, text: str) -> None:
+        query = " ".join(str(text or "").casefold().split())
+        matches_by_tab = [False] * (self.settings_tabs.count() if hasattr(self, "settings_tabs") else 0)
+        for card, tab_index, keywords in getattr(self, "_settings_search_targets", []):
+            matches = not query or query in keywords
+            card.setVisible(matches)
+            if matches and tab_index < len(matches_by_tab):
+                matches_by_tab[tab_index] = True
+        if not query:
+            for label in getattr(self, "_settings_search_empty", []):
+                label.hide()
+            return
+        for index, label in enumerate(getattr(self, "_settings_search_empty", [])):
+            label.setVisible(index < len(matches_by_tab) and not matches_by_tab[index])
+        match_tab = next((index for index, found in enumerate(matches_by_tab) if found), None)
+        if match_tab is not None:
+            self.settings_tabs.setCurrentIndex(match_tab)
+
+    def _active_options_path(self) -> Path:
+        profile = self._active_profile() if hasattr(self, "profile_manager") else {}
+        if profile and profile.get("id"):
+            return self.profile_manager.instance_dir(str(profile["id"])) / "options.txt"
+        return self.game_root / "options.txt"
+
+    def _load_minecraft_options(self) -> None:
+        if not hasattr(self, "render_distance_spin"):
+            return
+        options_path = self._active_options_path()
+        values = {}
+        try:
+            if options_path.is_file():
+                for line in options_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if ":" in line:
+                        key, value = line.split(":", 1)
+                        values[key.strip()] = value.strip()
+        except OSError:
+            log.exception("Не удалось прочитать Minecraft options.txt: %s", options_path)
+        defaults = {
+            "renderDistance": "12", "simulationDistance": "8", "maxFps": "120",
+            "graphicsMode": "1", "particles": "0", "clouds": "1", "enableVsync": "true",
+        }
+        values = {**defaults, **values}
+        controls = [
+            self.render_distance_spin, self.simulation_distance_spin, self.max_fps_spin,
+            self.graphics_mode_combo, self.particles_combo, self.clouds_combo, self.vsync_check,
+        ]
+        for control in controls:
+            control.blockSignals(True)
+        try:
+            self.render_distance_spin.setValue(max(2, min(32, int(values.get("renderDistance", 12)))))
+            self.simulation_distance_spin.setValue(max(2, min(32, int(values.get("simulationDistance", 8)))))
+            self.max_fps_spin.setValue(max(30, min(260, int(values.get("maxFps", 120)))))
+            self._set_combo_value(self.graphics_mode_combo, str(values.get("graphicsMode", "1")))
+            self._set_combo_value(self.particles_combo, str(values.get("particles", "0")))
+            self._set_combo_value(self.clouds_combo, str(values.get("clouds", "1")))
+            self.vsync_check.setChecked(str(values.get("enableVsync", "true")).casefold() in {"true", "1", "on"})
+        except (TypeError, ValueError):
+            log.warning("В options.txt есть некорректные значения графики: %s", options_path)
+        finally:
+            for control in controls:
+                control.blockSignals(False)
+
+    def _save_minecraft_options(self) -> None:
+        if not hasattr(self, "render_distance_spin"):
+            return
+        options_path = self._active_options_path()
+        updates = {
+            "renderDistance": str(self.render_distance_spin.value()),
+            "simulationDistance": str(self.simulation_distance_spin.value()),
+            "maxFps": str(self.max_fps_spin.value()),
+            "graphicsMode": str(self.graphics_mode_combo.currentData() or "1"),
+            "particles": str(self.particles_combo.currentData() or "0"),
+            "clouds": str(self.clouds_combo.currentData() or "1"),
+            "enableVsync": "true" if self.vsync_check.isChecked() else "false",
+        }
+        existing_lines = []
+        if options_path.is_file():
+            try:
+                existing_lines = options_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError as exc:
+                raise RuntimeError(f"Не удалось прочитать {options_path}: {exc}") from exc
+            backup = options_path.with_name("options.txt.fiercy-backup")
+            if not backup.exists():
+                try:
+                    import shutil
+                    shutil.copy2(options_path, backup)
+                except OSError:
+                    log.warning("Не удалось создать резервную копию options.txt", exc_info=True)
+        output = []
+        written = set()
+        for line in existing_lines:
+            if ":" not in line:
+                output.append(line)
+                continue
+            key, _value = line.split(":", 1)
+            key = key.strip()
+            if key in updates:
+                if key not in written:
+                    output.append(f"{key}:{updates[key]}")
+                    written.add(key)
+            else:
+                output.append(line)
+        for key, value in updates.items():
+            if key not in written:
+                output.append(f"{key}:{value}")
+        options_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = options_path.with_name(options_path.name + ".fiercy-tmp")
+        temporary.write_text("\n".join(output) + "\n", encoding="utf-8")
+        temporary.replace(options_path)
+
+    def _apply_graphics_preset(self, index: int) -> None:
+        preset = str(self.graphics_preset_combo.itemData(index) or "balanced")
+        values = {
+            "performance": {"render": 8, "simulation": 6, "fps": 144, "graphics": "0", "particles": "2", "clouds": "0", "vsync": False},
+            "balanced": {"render": 12, "simulation": 8, "fps": 120, "graphics": "1", "particles": "0", "clouds": "1", "vsync": True},
+            "quality": {"render": 18, "simulation": 12, "fps": 260, "graphics": "2", "particles": "0", "clouds": "2", "vsync": True},
+        }.get(preset)
+        if not values:
+            return
+        for control in (self.render_distance_spin, self.simulation_distance_spin, self.max_fps_spin,
+                        self.graphics_mode_combo, self.particles_combo, self.clouds_combo, self.vsync_check):
+            control.blockSignals(True)
+        try:
+            self.render_distance_spin.setValue(values["render"])
+            self.simulation_distance_spin.setValue(values["simulation"])
+            self.max_fps_spin.setValue(values["fps"])
+            self._set_combo_value(self.graphics_mode_combo, values["graphics"])
+            self._set_combo_value(self.particles_combo, values["particles"])
+            self._set_combo_value(self.clouds_combo, values["clouds"])
+            self.vsync_check.setChecked(values["vsync"])
+        finally:
+            for control in (self.render_distance_spin, self.simulation_distance_spin, self.max_fps_spin,
+                            self.graphics_mode_combo, self.particles_combo, self.clouds_combo, self.vsync_check):
+                control.blockSignals(False)
+        self._settings_changed()
 
     def _refresh_appearance_color_buttons(self):
         for key, button in getattr(self, "appearance_color_buttons", {}).items():
@@ -1502,7 +1809,7 @@ class LauncherWindow(QMainWindow):
         geometry["background_gradient"] = self.background_gradient_check.isChecked()
         geometry["shadows"] = self.shadows_check.isChecked()
         geometry["low_effects"] = self.low_effects_check.isChecked()
-        geometry["font_family"] = self.font_combo.currentFont().family()
+        geometry["font_family"] = self.font_combo.currentText()
         for key, slider in self.appearance_sliders.items():
             geometry[key] = slider.value()
         return geometry
@@ -1523,6 +1830,10 @@ class LauncherWindow(QMainWindow):
         self.shadows_check.setChecked(False)
         self.low_effects_check.setChecked(True)
         self.theme_combo.setCurrentIndex(self.theme_combo.findData("dark"))
+        if hasattr(self, "font_combo"):
+            font_index = self.font_combo.findText("Segoe UI", Qt.MatchFixedString)
+            if font_index >= 0:
+                self.font_combo.setCurrentIndex(font_index)
         self._refresh_background_image_preview()
         self._refresh_appearance_color_buttons()
         self._appearance_adjusted()
@@ -1603,8 +1914,8 @@ class LauncherWindow(QMainWindow):
 
         description = QLabel(
             "Зомби-апокалипсис, огнестрельное оружие TACZ и выживание. "
-            "Лаунчер установит Minecraft 1.21.1, точный NeoForge 21.1.268 "
-            "и игровые файлы с проверкой SHA-256."
+            "После первой установки можно отдельно проверять обновления сборки: "
+            "официальные моды и паки обновятся, а твои настройки, личные моды и ресурспаки останутся на месте."
         )
         description.setObjectName("HeroCopy")
         description.setWordWrap(True)
@@ -1613,7 +1924,7 @@ class LauncherWindow(QMainWindow):
 
         meta = QHBoxLayout()
         meta.setSpacing(7)
-        for label_text in ("MINECRAFT 1.21.1", "NEOFORGE 21.1.268", "JAVA 21", "ОДНОРАЗОВАЯ УСТАНОВКА"):
+        for label_text in ("MINECRAFT 1.21.1", "NEOFORGE 21.1.268", "JAVA 21", "БЕЗОПАСНЫЕ ОБНОВЛЕНИЯ"):
             badge = QLabel(label_text)
             badge.setObjectName("StatusText")
             badge.setStyleSheet(
@@ -1743,19 +2054,20 @@ class LauncherWindow(QMainWindow):
         busy = bool(self.fiercyzombi_worker and self.fiercyzombi_worker.isRunning())
         self.fiercyzombi_play_button.setEnabled(installed and not busy)
         self.fiercyzombi_reset_button.setEnabled(installed and not busy)
-        self.fiercyzombi_install_button.setEnabled(not installed and not busy)
+        self.fiercyzombi_install_button.setEnabled(not busy)
         self.fiercyzombi_cancel_button.setVisible(busy)
         if busy:
             self.fiercyzombi_install_button.setText(
-                "СБРОС НАСТРОЕК…" if self._fiercyzombi_reset_active else "ПЕРВАЯ УСТАНОВКА…"
+                "СБРОС НАСТРОЕК…" if self._fiercyzombi_reset_active else
+                ("ПРОВЕРКА ОБНОВЛЕНИЙ…" if installed else "ПЕРВАЯ УСТАНОВКА…")
             )
             return
         if installed:
-            self.fiercyzombi_install_button.setText("✓  СБОРКА УСТАНОВЛЕНА")
+            self.fiercyzombi_install_button.setText("↻  ПРОВЕРИТЬ ОБНОВЛЕНИЯ СБОРКИ")
             self.fiercyzombi_status.setText(self._fiercyzombi_status_message or (
-                f"Установлена · {profile.get('minecraft_version', PACK_DEFAULT_MINECRAFT)} · "
+                f"Установлена · Minecraft {profile.get('minecraft_version', PACK_DEFAULT_MINECRAFT)} · "
                 f"NeoForge {profile.get('loader_version', PACK_DEFAULT_LOADER_VERSION)} · "
-                f"папка: instances/{profile.get('instance_folder', PACK_NAME)}"
+                "официальные файлы можно обновлять вручную. Личные настройки и дополнения сохраняются."
             ))
         else:
             self.fiercyzombi_install_button.setText("↓  УСТАНОВИТЬ FIERCYZOMBI")
@@ -1800,18 +2112,16 @@ class LauncherWindow(QMainWindow):
     def install_fiercyzombi(self) -> None:
         profile = self._fiercyzombi_profile()
         if profile and profile.get("installed_version_id"):
-            self._notify(
-                "FiercyZombi уже установлена",
-                "Файлы сборки устанавливаются один раз и больше не перезаписываются. "
-                "Для возврата стандартных параметров используй «Сбросить настройки».",
-                "info", 7000,
+            self._start_fiercyzombi_sync(
+                profile, ensure_runtime=False, existing_install=True,
             )
             return
-        self._start_fiercyzombi_sync(ensure_runtime=True)
+        self._start_fiercyzombi_sync(ensure_runtime=True, existing_install=False)
 
     def check_fiercyzombi(self) -> None:
-        # Kept for compatibility with any older signal wiring.
-        self.reset_fiercyzombi_settings()
+        # Compatibility entry point: checking means reconciling official pack updates,
+        # never resetting the player's settings.
+        self.install_fiercyzombi()
 
     def reset_fiercyzombi_settings(self) -> None:
         profile = self._fiercyzombi_profile()
@@ -1868,7 +2178,7 @@ class LauncherWindow(QMainWindow):
                 or installed_id != expected_id or not runtime_valid):
             self._start_fiercyzombi_sync(
                 profile, launch_after=(account, button),
-                ensure_runtime=True, existing_install=True,
+                ensure_runtime=True, existing_install=True, runtime_only=True,
             )
             return
         self._start_launch(
@@ -1878,7 +2188,7 @@ class LauncherWindow(QMainWindow):
 
     def _start_fiercyzombi_sync(self, profile: dict | None = None, launch_after=None,
                                 ensure_runtime: bool = True, existing_install: bool | None = None,
-                                reset_settings: bool = False) -> None:
+                                reset_settings: bool = False, runtime_only: bool = False) -> None:
         if self.fiercyzombi_worker and self.fiercyzombi_worker.isRunning():
             self._notify("FiercyZombi уже обрабатывается", "Дождись завершения текущей операции.", "info")
             return
@@ -1902,6 +2212,7 @@ class LauncherWindow(QMainWindow):
                 ensure_runtime=False if reset_settings else ensure_runtime,
                 existing_install=bool(existing_install),
                 reset_settings=reset_settings,
+                runtime_only=runtime_only,
                 parent=self,
             )
             self.fiercyzombi_worker = worker
@@ -1912,9 +2223,15 @@ class LauncherWindow(QMainWindow):
             self._fiercyzombi_status_message = ""
             self._register_download_task(
                 task_id,
-                "FiercyZombi · сброс настроек" if reset_settings else "FiercyZombi · первая установка",
+                "FiercyZombi · сброс настроек" if reset_settings else
+                ("FiercyZombi · восстановление NeoForge" if runtime_only else
+                 ("FiercyZombi · проверка обновлений" if existing_install else "FiercyZombi · первая установка")),
                 ("Восстановление config/defaultconfigs/kubejs/options.txt; моды не меняются."
-                 if reset_settings else "Minecraft 1.21.1 · NeoForge · одноразовая установка файлов"),
+                 if reset_settings else
+                 ("Восстановление только Minecraft / NeoForge. Файлы модпака и настройки не проверяются."
+                  if runtime_only else
+                 ("Проверка обновлений официальных файлов. Изменённые и добавленные пользователем файлы сохраняются."
+                  if existing_install else "Minecraft 1.21.1 · NeoForge · первая установка файлов"))),
                 control=control, worker=worker, state="downloading",
             )
             worker.progress.connect(self._fiercyzombi_progress)
@@ -1926,10 +2243,15 @@ class LauncherWindow(QMainWindow):
             self.fiercyzombi_progress.setValue(0)
             self.fiercyzombi_progress.show()
             self.fiercyzombi_status.setText(
-                "Загрузка исходных настроек из GitHub…" if reset_settings
-                else "Подключение к GitHub · первая установка сборки…"
+                "Загрузка исходных настроек из GitHub…" if reset_settings else
+                ("Восстановление Minecraft / NeoForge…" if runtime_only else
+                 ("Проверка обновлений FiercyZombi…" if existing_install else "Первая установка FiercyZombi…"))
             )
-            self._set_status("сброс настроек FiercyZombi" if reset_settings else "установка FiercyZombi")
+            self._set_status(
+                "сброс настроек FiercyZombi" if reset_settings else
+                ("восстановление NeoForge FiercyZombi" if runtime_only else
+                 ("обновление FiercyZombi" if existing_install else "установка FiercyZombi"))
+            )
             worker.start()
             self._refresh_fiercyzombi_card()
         except Exception as exc:
@@ -1962,44 +2284,68 @@ class LauncherWindow(QMainWindow):
                     update_values["installed_version_id"] = str(result["installed_version_id"])
                 self.profile_manager.update(profile_id, **update_values)
             if self.fiercyzombi_task_id:
+                if result.get("runtime_repaired_only"):
+                    details = "Minecraft / NeoForge восстановлен. Файлы сборки не менялись."
+                elif result.get("settings_reset"):
+                    details = f"Настроек восстановлено: {result.get('settings_files_reset', 0)} · удалено устаревших: {result.get('files_removed', 0)}"
+                else:
+                    details = (
+                        f"Скачано: {result.get('files_downloaded', 0)} · заменено: {result.get('files_updated', 0)} · "
+                        f"удалено: {result.get('files_removed', 0)} · сохранено пользовательских: {result.get('files_preserved', 0)}"
+                    )
                 self._update_download_task(
                     self.fiercyzombi_task_id, state="completed", progress=100,
-                    details=(f"Настроек восстановлено: {result.get('settings_files_reset', 0)}"
-                             if result.get("settings_reset") else
-                             (f"Файлов: {result.get('files_total', 0)} · скачано: {result.get('files_downloaded', 0)} · "
-                              f"уже установлено/сохранено: {result.get('files_unchanged', 0)}")), speed_label="",
+                    details=details, speed_label="",
                 )
             self._refresh_profiles()
             self._refresh_installed_versions()
+            if profile_id == self.active_profile_id:
+                self._refresh_mod_list()
+            if profile_id == self.catalog_profile_id:
+                self._refresh_catalog_project_states()
             self.fiercyzombi_progress.setValue(100)
             self.fiercyzombi_progress.hide()
-            if result.get("settings_reset"):
-                self._fiercyzombi_status_message = (
-                    f"Настройки восстановлены · файлов: {result.get('settings_files_reset', 0)}. "
-                    "Моды и игровые ресурсы не менялись."
+            if result.get("runtime_repaired_only"):
+                self._fiercyzombi_status_message = "Minecraft / NeoForge восстановлен. Файлы сборки и пользовательские настройки не менялись."
+                self._notify(
+                    "Игровое окружение восстановлено",
+                    "Minecraft / NeoForge готовы к запуску. GitHub-манифест и файлы модпака не затрагивались.",
+                    "success",
                 )
-                self.fiercyzombi_status.setText(self._fiercyzombi_status_message)
-            else:
+            elif result.get("settings_reset"):
                 self._fiercyzombi_status_message = (
-                    f"Установлено · {result.get('pack', {}).get('version', '?')} · "
-                    f"файлов: {result.get('files_total', 0)} · скачано: {result.get('files_downloaded', 0)} · "
-                    f"сохранено: {result.get('files_preserved', 0)}"
+                    f"Настройки восстановлены · файлов: {result.get('settings_files_reset', 0)} · "
+                    f"удалено устаревших: {result.get('files_removed', 0)}. Резервные копии сохранены."
                 )
-                self.fiercyzombi_status.setText(self._fiercyzombi_status_message)
-            if result.get("settings_reset"):
-                self._notify("Настройки FiercyZombi сброшены",
-                             f"Восстановлено файлов: {result.get('settings_files_reset', 0)}. "
-                             "Моды, ресурспаки и сохранения не тронуты.", "success")
-            elif result.get("manifest_stale"):
-                self._notify("FiercyZombi проверена по кэшированному манифесту",
-                             str(result.get("manifest_warning") or "GitHub временно недоступен."),
-                             "warning", 8000)
-            else:
-                self._notify("FiercyZombi готова",
-                             f"Файлов в сборке: {result.get('files_total', 0)}. "
-                             f"Скачано при установке: {result.get('files_downloaded', 0)}. "
-                             "Последующие запуски не перезаписывают файлы.",
-                             "success")
+                self._notify(
+                    "Настройки FiercyZombi сброшены",
+                    f"Восстановлено файлов: {result.get('settings_files_reset', 0)}. "
+                    f"Устаревших файлов настроек удалено: {result.get('files_removed', 0)}. "
+                    "Моды, ресурспаки и сохранения не затронуты.",
+                    "success",
+                )
+            elif not result.get("runtime_repaired_only"):
+                self._fiercyzombi_status_message = (
+                    f"Проверено · скачано {result.get('files_downloaded', 0)} · "
+                    f"обновлено {result.get('files_updated', 0)} · удалено {result.get('files_removed', 0)} · "
+                    f"сохранено пользовательских файлов {result.get('files_preserved', 0)}."
+                )
+                if result.get("manifest_stale"):
+                    self._notify(
+                        "FiercyZombi проверена по кэшированному манифесту",
+                        str(result.get("manifest_warning") or "GitHub временно недоступен."),
+                        "warning", 8000,
+                    )
+                elif result.get("installation_already_complete"):
+                    self._notify("Обновлений FiercyZombi нет", "Сборка уже соответствует последнему манифесту. Личные файлы не затронуты.", "success")
+                else:
+                    self._notify(
+                        "Обновление FiercyZombi завершено",
+                        f"Новых файлов: {result.get('files_downloaded', 0)} · "
+                        f"обновлено: {result.get('files_updated', 0)} · удалено: {result.get('files_removed', 0)}. "
+                        f"Пользовательские изменения сохранены: {result.get('files_preserved', 0)}.",
+                        "success",
+                    )
             launch_after = self._fiercyzombi_launch_after_sync
             if launch_after and profile:
                 account, button = launch_after
@@ -3074,8 +3420,6 @@ class LauncherWindow(QMainWindow):
             self.settings.value("game/jvm_arguments", ""))
         button.setEnabled(False)
         self._launch_button_in_use = button
-        self._discord_game_version = str(version_id)
-        self._discord_game_nickname = str(account.get("name", "Minecraft player"))
         self._set_status("запуск Minecraft")
         self.launch_worker = LaunchWorker(
             str(game_root), str(instance_dir), str(version_id), account, ram,
@@ -3083,63 +3427,13 @@ class LauncherWindow(QMainWindow):
         )
         self.launch_worker.progress.connect(self._set_status)
         self.launch_worker.started_game.connect(self._game_started)
-        self.launch_worker.game_process_started.connect(self._game_process_started)
         self.launch_worker.failed.connect(self._launch_failed)
         self.launch_worker.start()
-
-    def open_discord_games_settings(self):
-        url = QUrl("discord://-/settings/game-activity")
-        opened = QDesktopServices.openUrl(url)
-        executable_name = Path(sys.executable).name if getattr(sys, "frozen", False) else "python.exe"
-        message = (
-            "В Discord нажми «Добавить игру» и выбери запущенный FiercyLauncher.exe. "
-            f"Сейчас процесс приложения: {executable_name}. После регистрации Discord будет показывать "
-            "«Играет в FiercyLauncher» автоматически, пока приложение открыто."
-        )
-        self._notify("Зарегистрируй FiercyLauncher в Discord", message, "info", 10000)
-        if not opened:
-            log.info("Discord settings deep link could not be opened; user can open game activity settings manually.")
-
-    def _configure_discord_presence(self):
-        enabled = self.discord_presence_check.isChecked() if hasattr(self, "discord_presence_check") else self.settings.value("discord/enabled", False, type=bool)
-        client_id = self.discord_client_id_edit.text().strip() if hasattr(self, "discord_client_id_edit") else str(self.settings.value("discord/client_id", "")).strip()
-        self.discord_presence.configure(bool(enabled), client_id)
-        if self._game_process_pid and psutil.pid_exists(self._game_process_pid):
-            self._publish_game_presence()
-        else:
-            self.discord_presence.set_idle()
-
-    def _game_process_started(self, pid: int):
-        self._game_process_pid = int(pid)
-        self._discord_game_started_at = int(time.time())
-        self._publish_game_presence()
-
-    def _publish_game_presence(self):
-        if self._game_process_pid and self._discord_game_version:
-            self.discord_presence.set_playing(
-                self._discord_game_version,
-                self._discord_game_nickname,
-                self._discord_game_started_at or None,
-            )
-
-    def _monitor_game_process(self):
-        if self._game_process_pid:
-            if psutil.pid_exists(self._game_process_pid):
-                self._publish_game_presence()
-            else:
-                self._game_process_pid = 0
-                self._discord_game_version = ""
-                self._discord_game_nickname = ""
-                self._discord_game_started_at = 0
-                self.discord_presence.set_idle()
-        else:
-            self.discord_presence.set_idle()
 
     def _game_started(self, message: str):
         if self._launch_button_in_use is not None:
             self._launch_button_in_use.setEnabled(not (self.maintenance_mode or self.minimum_version_block))
         self._launch_button_in_use = None
-        self._publish_game_presence()
         self._set_status("Minecraft запущен")
         self.install_status.setText(message)
         log.info(message)
@@ -3149,10 +3443,6 @@ class LauncherWindow(QMainWindow):
             self._launch_button_in_use.setEnabled(not (self.maintenance_mode or self.minimum_version_block))
         self._launch_button_in_use = None
         self._game_process_pid = 0
-        self._discord_game_version = ""
-        self._discord_game_nickname = ""
-        self._discord_game_started_at = 0
-        self.discord_presence.set_idle()
         self._set_status("ошибка запуска")
         self._notify("Не удалось запустить Minecraft", message, "error", 8000)
 
@@ -3167,6 +3457,18 @@ class LauncherWindow(QMainWindow):
                 self.resolved_root_label.setText(f"Будет использоваться: {target}")
             except ValueError:
                 self.resolved_root_label.setText("Выбери корректную папку.")
+
+    def open_discord_games_settings(self) -> None:
+        """Open Discord's built-in registered-games/activity settings."""
+        discord_settings = QUrl("discord://-/settings/game-activity")
+        if not QDesktopServices.openUrl(discord_settings):
+            self._notify(
+                "Открой игровую активность Discord",
+                "В Discord открой Настройки пользователя → Зарегистрированные игры. "
+                "Включи отображение текущей активности и один раз добавь FiercyLauncher.exe. "
+                "Application ID и Rich Presence для этого способа не нужны.",
+                "info", 8500,
+            )
 
     def _browse_java(self):
         path, _ = QFileDialog.getOpenFileName(self, "Выбери Java executable", "",
@@ -3220,8 +3522,6 @@ class LauncherWindow(QMainWindow):
             self.settings.setValue("game/jvm_arguments", self.jvm_edit.text().strip())
             self.settings.setValue("updates/auto_install", self.auto_update_check.isChecked())
             self.settings.setValue("versions/show_snapshots", self.show_snapshots_check.isChecked())
-            self.settings.setValue("discord/enabled", self.discord_presence_check.isChecked())
-            self.settings.setValue("discord/client_id", self.discord_client_id_edit.text().strip())
             self.settings.setValue("hotkeys/enabled", self.hotkeys_enabled_check.isChecked())
             self.settings.setValue("hotkeys/advanced", self.advanced_hotkeys_check.isChecked())
             for key, editor in self.hotkey_edits.items():
@@ -3231,7 +3531,6 @@ class LauncherWindow(QMainWindow):
             mode = str(self.theme_combo.currentData() or "custom")
             self.appearance_manager.save(mode, self.appearance_palette, self.appearance_geometry)
             self.settings.sync()
-            self._configure_discord_presence()
 
             if new_root != old_root:
                 previous_profile_id = self.active_profile_id
@@ -3244,6 +3543,7 @@ class LauncherWindow(QMainWindow):
                 self.settings.sync()
                 self._refresh_profiles()
                 self._refresh_installed_versions()
+            self._save_minecraft_options()
 
             self.resolved_root_label.setText(f"Используется: {self.game_root}")
             self.apply_theme()
@@ -3310,6 +3610,61 @@ class LauncherWindow(QMainWindow):
             if pos >= 0:
                 combo.setCurrentIndex(pos)
             combo.blockSignals(False)
+        profile_list = getattr(self, "profiles_list", None)
+        if profile_list is not None:
+            profile_list.blockSignals(True)
+            profile_list.clear()
+            for profile in profiles:
+                profile_id = str(profile.get("id", ""))
+                version = str(profile.get("minecraft_version") or "Minecraft не установлен")
+                loader = str(profile.get("loader", "vanilla")).upper()
+                loader_version = str(profile.get("loader_version", "")).strip()
+                if loader_version:
+                    loader += " " + loader_version
+                installed = bool(profile.get("installed_version_id"))
+                item = QListWidgetItem()
+                item.setData(Qt.UserRole, profile_id)
+                item.setData(Qt.UserRole + 1, " ".join((
+                    str(profile.get("name", "")), version, loader,
+                    str(profile.get("instance_folder") or profile_id),
+                )).casefold())
+                item.setSizeHint(QSize(520, 72))
+                profile_list.addItem(item)
+                row = QWidget(profile_list)
+                row.setObjectName("MyProfileRow")
+                row.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                row_layout = QHBoxLayout(row)
+                row_layout.setContentsMargins(12, 8, 12, 8)
+                row_layout.setSpacing(10)
+                glyph = QLabel("FZ" if profile.get("kind") == PACK_ID else "MC")
+                glyph.setObjectName("MyProfileGlyph")
+                glyph.setAlignment(Qt.AlignCenter)
+                glyph.setFixedSize(40, 40)
+                row_layout.addWidget(glyph)
+                text_column = QVBoxLayout()
+                text_column.setContentsMargins(0, 0, 0, 0)
+                text_column.setSpacing(2)
+                name_label = QLabel(str(profile.get("name", "Без названия")))
+                name_label.setObjectName("MyProfileName")
+                meta_label = QLabel(f"{version}  ·  {loader}  ·  Папка: instances/{profile.get('instance_folder') or profile_id}")
+                meta_label.setObjectName("Muted")
+                meta_label.setWordWrap(True)
+                text_column.addWidget(name_label)
+                text_column.addWidget(meta_label)
+                row_layout.addLayout(text_column, 1)
+                state_label = QLabel("УСТАНОВЛЕНА" if installed else "НЕ УСТАНОВЛЕНА")
+                state_label.setObjectName("MyProfileInstalled" if installed else "MyProfilePending")
+                row_layout.addWidget(state_label, 0, Qt.AlignVCenter)
+                profile_list.setItemWidget(item, row)
+                if profile_id == self.active_profile_id:
+                    profile_list.setCurrentItem(item)
+            if not profiles:
+                empty_item = QListWidgetItem("Пока нет сборок. Нажми «Создать сборку», чтобы начать.")
+                empty_item.setFlags(Qt.NoItemFlags)
+                empty_item.setSizeHint(QSize(520, 62))
+                profile_list.addItem(empty_item)
+            profile_list.blockSignals(False)
+            self._filter_profile_cards()
         target_combo = getattr(self, "catalog_profile_combo", None)
         if target_combo is not None:
             target_combo.blockSignals(True)
@@ -3349,6 +3704,31 @@ class LauncherWindow(QMainWindow):
             self._refresh_mod_list()
         if hasattr(self, "fiercyzombi_status"):
             self._refresh_fiercyzombi_card()
+        if hasattr(self, "mod_catalog_widget"):
+            self._refresh_catalog_project_states()
+
+    def _filter_profile_cards(self, *_args) -> None:
+        profile_list = getattr(self, "profiles_list", None)
+        if profile_list is None:
+            return
+        query = " ".join(str(self.profiles_search_edit.text() or "").casefold().split())             if hasattr(self, "profiles_search_edit") else ""
+        visible = 0
+        for index in range(profile_list.count()):
+            item = profile_list.item(index)
+            searchable = str(item.data(Qt.UserRole + 1) or "")
+            show = not query or query in searchable
+            item.setHidden(not show)
+            if show:
+                visible += 1
+        if hasattr(self, "profiles_search_edit"):
+            self.profiles_search_edit.setToolTip(
+                f"Найдено сборок: {visible}" if query else "Поиск по названию, версии, загрузчику и папке"
+            )
+
+    def _profile_card_clicked(self, item: QListWidgetItem) -> None:
+        profile_id = str(item.data(Qt.UserRole) or "")
+        if profile_id and profile_id != self.active_profile_id:
+            self._set_active_profile(profile_id)
 
     def _profile_page_combo_changed(self, index: int):
         if index < 0:
@@ -3367,6 +3747,7 @@ class LauncherWindow(QMainWindow):
         self._refresh_profiles()
         self._refresh_profile_setup_controls()
         self._refresh_mod_list()
+        self._load_minecraft_options()
         if self.stack.currentIndex() == 1 and hasattr(self, "profile_workspace"):
             self._switch_profile_workspace(1)
             self.profile_tabs.setCurrentIndex(0)
@@ -3699,6 +4080,29 @@ class LauncherWindow(QMainWindow):
             self._notify("Не удалось создать сборку", str(exc), "error")
 
     # -------------------------- Mods and imports --------------------------
+    def _filter_profile_mod_list(self, *_args):
+        if not hasattr(self, "profile_mod_list"):
+            return
+        query = self.profile_mod_search_edit.text().strip().casefold() if hasattr(self, "profile_mod_search_edit") else ""
+        mode = str(self.profile_mod_filter_combo.currentData() or "all") if hasattr(self, "profile_mod_filter_combo") else "all"
+        visible = 0
+        total = self.profile_mod_list.count()
+        for index in range(total):
+            item = self.profile_mod_list.item(index)
+            data = item.data(Qt.UserRole) or {}
+            name = str(data.get("name", ""))
+            enabled = bool(data.get("enabled", False))
+            match_query = not query or query in name.casefold()
+            match_mode = mode == "all" or (mode == "enabled" and enabled) or (mode == "disabled" and not enabled)
+            show = match_query and match_mode
+            item.setHidden(not show)
+            if show:
+                visible += 1
+        if hasattr(self, "mod_count_label"):
+            suffix = f" · отображается: {visible}/{total}" if query or mode != "all" else ""
+            base_text = str(self.mod_count_label.property("baseText") or self.mod_count_label.text())
+            self.mod_count_label.setText(base_text + suffix)
+
     def _refresh_mod_list(self):
         if not hasattr(self, "profile_mod_list"):
             return
@@ -3791,10 +4195,13 @@ class LauncherWindow(QMainWindow):
         resource_count = len(list((instance / "resourcepacks").glob("*"))) if (instance / "resourcepacks").exists() else 0
         shader_count = len(list((instance / "shaderpacks").glob("*"))) if (instance / "shaderpacks").exists() else 0
         map_count = len([path for path in (instance / "saves").iterdir() if path.is_dir()]) if (instance / "saves").exists() else 0
-        self.mod_count_label.setText(
-            f"Моды: {len(mods)} · включено: {enabled_count} · выключено: {disabled_count}  ·  "
+        summary = (
+            f"Моды: {len(mods)} · включено: {enabled_count} · отключено: {disabled_count}  ·  "
             f"Ресурспаки: {resource_count}  ·  Шейдеры: {shader_count}  ·  Карты: {map_count}"
         )
+        self.mod_count_label.setProperty("baseText", summary)
+        self.mod_count_label.setText(summary)
+        self._filter_profile_mod_list()
 
     @staticmethod
     def _read_mod_icon(path: str):
@@ -3987,6 +4394,9 @@ class LauncherWindow(QMainWindow):
             return
         installed = set()
         states: dict[str, tuple[str, str]] = {}
+        persisted_project_id = str(profile.get("modpack_project_id", "")).strip()
+        if persisted_project_id and profile.get("installed_version_id"):
+            installed.add(persisted_project_id)
         # Восстанавливаем состояние очереди именно для выбранной сборки.
         # Задачи других профилей не должны менять подписи карточек этого каталога.
         for task_id, task in self._mod_install_tasks.items():
@@ -3998,6 +4408,14 @@ class LauncherWindow(QMainWindow):
                 states[project_id] = (state, "Скачивание" if state == "downloading" else "В очереди")
         try:
             instance = self.profile_manager.instance_dir(str(profile["id"])).resolve()
+            modpack_marker = instance / ".fiercy" / "modrinth-modpack.json"
+            if modpack_marker.is_file():
+                try:
+                    marker_data = json.loads(modpack_marker.read_text(encoding="utf-8"))
+                    if isinstance(marker_data, dict) and marker_data.get("project_id") and profile.get("installed_version_id"):
+                        installed.add(str(marker_data["project_id"]))
+                except (OSError, ValueError, UnicodeError):
+                    log.warning("Не удалось прочитать запись Modrinth-сборки: %s", modpack_marker)
             metadata_path = instance / ".fiercy" / "modrinth-installed.json"
             if metadata_path.is_file():
                 metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -4531,7 +4949,10 @@ class LauncherWindow(QMainWindow):
                 self.mod_catalog_widget.set_project_state(task["project_id"], "failed", "Нет файлов")
             elif task["project_type"] == "modpack":
                 self.mod_catalog_widget.set_project_state(task["project_id"], "downloading", "Установка сборки")
-                self._start_downloaded_modpack_import(str(paths[0]), "", download_task_id=task_id)
+                self._start_downloaded_modpack_import(
+                    str(paths[0]), "", download_task_id=task_id,
+                    project_id=str(task.get("project_id", "")),
+                )
             else:
                 self._update_download_task(task_id, state="completed", progress=100,
                                            details="Файлы загружены и проверены.", speed_label="")
@@ -4640,7 +5061,7 @@ class LauncherWindow(QMainWindow):
             self._notify("Не удалось удалить проект", str(exc), "error", 7000)
 
     def _start_downloaded_modpack_import(self, archive_path: str, profile_id: str = "",
-                                         download_task_id: str = ""):
+                                         download_task_id: str = "", project_id: str = ""):
         archive = Path(archive_path)
         if not archive.is_file():
             self._mod_operation_failed("Не удалось найти скачанный файл сборки Modrinth.")
@@ -4663,9 +5084,23 @@ class LauncherWindow(QMainWindow):
                     minecraft_version=metadata["minecraft_version"], loader=metadata.get("loader", "vanilla"),
                     loader_version=metadata.get("loader_version", ""), storage_root="shared",
                     modpack_source=metadata.get("format", "modrinth"), modpack_name=metadata.get("name", name),
+                    modpack_project_id=project_id,
                 )
                 profile_id = created["id"]
                 self._set_active_profile(profile_id)
+            elif project_id:
+                self.profile_manager.update(profile_id, modpack_project_id=project_id)
+            if project_id:
+                instance_meta = self.profile_manager.instance_dir(profile_id) / ".fiercy"
+                instance_meta.mkdir(parents=True, exist_ok=True)
+                marker = instance_meta / "modrinth-modpack.json"
+                temp_marker = marker.with_suffix(".tmp")
+                temp_marker.write_text(json.dumps({
+                    "schema": 1, "project_id": project_id,
+                    "name": str(metadata.get("name") or archive.stem),
+                    "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                }, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(temp_marker, marker)
             self._pending_modpack_download = str(archive)
             self._modpack_profile_id = profile_id
             self._launch_modpack_import_worker(str(archive), profile_id, download_task_id=download_task_id)
@@ -5389,7 +5824,6 @@ class LauncherWindow(QMainWindow):
             QApplication.instance().removeEventFilter(self)
             self._hotkey_filter_installed = False
         if self._allow_update_close:
-            self.discord_presence.shutdown()
             event.accept()
             return
         if self.stack.currentIndex() == getattr(self, "settings_page_index", 3) and self._settings_dirty:
@@ -5429,5 +5863,4 @@ class LauncherWindow(QMainWindow):
             )
             event.ignore()
             return
-        self.discord_presence.shutdown()
         event.accept()

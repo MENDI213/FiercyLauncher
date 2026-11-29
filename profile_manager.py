@@ -150,6 +150,7 @@ class ProfileManager:
                     "storage_root": str(item.get("storage_root", "legacy")),
                     "modpack_source": str(item.get("modpack_source", "")),
                     "modpack_name": str(item.get("modpack_name", "")),
+                    "modpack_project_id": str(item.get("modpack_project_id", "")),
                     "instance_folder": "",
                 }
                 # Старые версии автоматически создавали пустой профиль Minecraft.
@@ -209,7 +210,8 @@ class ProfileManager:
     def create(self, name: str, description: str = "", kind: str = "minecraft",
                minecraft_version: str = "", loader: str = "vanilla",
                loader_version: str = "", storage_root: str = "shared",
-               modpack_source: str = "", modpack_name: str = "") -> dict[str, Any]:
+               modpack_source: str = "", modpack_name: str = "",
+               modpack_project_id: str = "") -> dict[str, Any]:
         name = " ".join(name.split()).strip()[:48]
         if not name:
             raise ProfileError("Укажи название сборки")
@@ -240,6 +242,7 @@ class ProfileManager:
             "storage_root": storage_root,
             "modpack_source": str(modpack_source or ""),
             "modpack_name": str(modpack_name or ""),
+            "modpack_project_id": str(modpack_project_id or "").strip(),
             "instance_folder": instance_folder,
         }
         self._profiles.append(profile)
@@ -250,7 +253,7 @@ class ProfileManager:
     def update(self, profile_id: str, **fields: Any) -> dict[str, Any]:
         immutable = {"minecraft_version", "loader"}
         allowed = {"name", "loader_version", "installed_version_id", "description",
-                   "kind", "storage_root", "modpack_source", "modpack_name"}
+                   "kind", "storage_root", "modpack_source", "modpack_name", "modpack_project_id"}
         for profile in self._profiles:
             if profile["id"] != profile_id:
                 continue
