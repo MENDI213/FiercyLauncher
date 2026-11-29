@@ -33,6 +33,9 @@ from update_download import DownloadCancelled
 from file_utils import close_file_descriptor, safe_unlink
 
 from version import LAUNCHER_NAME, LAUNCHER_VERSION
+from minecraft_launch_validation import (
+    verify_minecraft_client_artifact, verify_launch_classpath,
+)
 from version_metadata import read_version_metadata
 from neoforge_support import (
     neoforge_maven_coordinates, filter_stable_neoforge_versions,
@@ -1280,17 +1283,60 @@ class LaunchWorker(QThread):
                 )
 
             callback = _callback(self)
-            self.progress.emit("Проверяем игровые файлы и докачиваем недостающее…")
+            self.progress.emit("Проверяем клиент Minecraft и файлы NeoForge…")
+            profile_data = json.loads(version_json.read_text(encoding="utf-8-sig"))
+            parent_version = str(profile_data.get("inheritsFrom", "")).strip()
+            install_error = None
+
             try:
+                # Устанавливаем родительскую Vanilla-версию отдельно. Затем
+                # minecraft-launcher-lib создаёт клиентский JAR NeoForge-профиля
+                # по checksum из наследуемого version JSON.
+                if parent_version:
+                    mll.install.install_minecraft_version(
+                        parent_version, str(self.game_root), callback=callback,
+                    )
                 mll.install.install_minecraft_version(
                     self.version_id, str(self.game_root), callback=callback,
                 )
-            except Exception as install_error:
-                if version_json.is_file():
-                    log.warning("Онлайн-проверка версии недоступна; пробуем локальные файлы: %s", install_error)
-                    self.progress.emit("Сеть недоступна — используем локальные файлы Minecraft…")
-                else:
-                    raise
+            except Exception as exc:
+                install_error = exc
+
+            # Наличие одного version JSON не означает, что Minecraft-клиент
+            # действительно скачан. Раньше любая ошибка установки проглатывалась,
+            # после чего запускался NeoForge без client JAR.
+            try:
+                client_artifact = verify_minecraft_client_artifact(
+                    self.game_root, self.version_id,
+                )
+            except Exception as validation_error:
+                if install_error is not None:
+                    raise RuntimeError(
+                        f"Не удалось восстановить клиент Minecraft для профиля {self.version_id}. "
+                        f"Версия NeoForge в JSON существует, но клиентский JAR отсутствует, "
+                        f"повреждён или не совпадает с SHA-1.\n\n"
+                        f"Ошибка установки: {install_error}\n"
+                        f"Проверка клиента: {validation_error}\n\n"
+                        "Проверь подключение к интернету и повтори установку/проверку файлов сборки."
+                    ) from install_error
+                raise RuntimeError(
+                    f"Клиентский JAR для {self.version_id} не прошёл проверку: {validation_error}"
+                ) from validation_error
+
+            if install_error is not None:
+                # Offline fallback допустим только после проверки SHA-1 клиентского
+                # JAR. Отсутствующие библиотеки ниже будут отдельно обнаружены
+                # при проверке фактического classpath.
+                log.warning(
+                    "Онлайн-проверка %s завершилась ошибкой; локальный клиентский JAR "
+                    "прошёл SHA-1 проверку: %s", self.version_id, install_error,
+                )
+                self.progress.emit("Сеть недоступна — проверенный клиент Minecraft найден локально…")
+            else:
+                log.info(
+                    "Minecraft client JAR verified: %s (sha1=%s)",
+                    client_artifact.path, client_artifact.sha1,
+                )
 
             self.progress.emit("Проверяем Java и её совместимость…")
             java = resolve_java(self.version_id, self.game_root, self.java_path,
@@ -1321,6 +1367,9 @@ class LaunchWorker(QThread):
             }
             self.progress.emit("Формируем команду запуска из version JSON…")
             command = mll.command.get_minecraft_command(self.version_id, str(self.game_root), options)
+            # Убеждаемся, что Minecraft client JAR действительно передан Java
+            # в classpath, а не только присутствует на диске.
+            verify_launch_classpath(command, client_artifact)
             if not command or not Path(command[0]).exists():
                 raise RuntimeError("Java executable не найден. Проверь путь в настройках.")
 
