@@ -37,7 +37,7 @@ def test_official_changed_file_is_updated_only_when_local_hash_is_unchanged(tmp_
     assert plan["next_files"]["mods/official.jar"]["sha256"] == digest(new)
 
 
-def test_player_edited_official_mod_is_preserved_when_upstream_changes(tmp_path: Path):
+def test_player_edited_official_mod_is_replaced_to_match_github(tmp_path: Path):
     baseline = b"official-v1"
     player_edit = b"my edited mod"
     upstream = b"official-v2"
@@ -47,14 +47,13 @@ def test_player_edited_official_mod_is_preserved_when_upstream_changes(tmp_path:
         {"mods/official.jar": {"sha256": digest(baseline), "size": len(baseline)}},
         tmp_path,
     )
-    assert plan["updates"] == []
+    assert [item["path"] for item in plan["updates"]] == ["mods/official.jar"]
     assert plan["downloads"] == []
-    assert "mods/official.jar" in plan["preserved"]
-    # Keep the original baseline so future updates continue to recognise the edit.
-    assert plan["next_files"]["mods/official.jar"]["sha256"] == digest(baseline)
+    assert "mods/official.jar" not in plan["preserved"]
+    assert plan["next_files"]["mods/official.jar"]["sha256"] == digest(upstream)
 
 
-def test_user_added_mod_or_resourcepack_is_not_adopted_or_overwritten(tmp_path: Path):
+def test_user_added_mod_is_removed_but_resourcepack_is_preserved(tmp_path: Path):
     local_mod = b"my private mod"
     local_pack = b"my private resource pack"
     write(tmp_path, "mods/my-mod.jar", local_mod)
@@ -66,7 +65,8 @@ def test_user_added_mod_or_resourcepack_is_not_adopted_or_overwritten(tmp_path: 
     )
     assert plan["downloads"] == []
     assert plan["updates"] == []
-    assert set(plan["preserved"]) == {"mods/my-mod.jar", "resourcepacks/personal.zip"}
+    assert plan["removals"] == ["mods/my-mod.jar"]
+    assert plan["preserved"] == ["resourcepacks/personal.zip"]
     assert plan["next_files"] == {}
 
 
@@ -107,14 +107,14 @@ def test_removed_official_unchanged_file_is_scheduled_for_backup_and_removal(tmp
     assert plan["next_files"] == {}
 
 
-def test_removed_player_edited_file_is_preserved_and_no_longer_managed(tmp_path: Path):
+def test_removed_player_edited_mod_is_removed_to_match_github(tmp_path: Path):
     original = b"official old jar"
     write(tmp_path, "mods/removed.jar", b"player edit")
     plan = build_pack_update_plan(
         [], {"mods/removed.jar": {"sha256": digest(original), "size": len(original)}}, tmp_path,
     )
-    assert plan["removals"] == []
-    assert plan["preserved"] == ["mods/removed.jar"]
+    assert plan["removals"] == ["mods/removed.jar"]
+    assert plan["preserved"] == []
     assert plan["next_files"] == {}
 
 
@@ -221,7 +221,7 @@ def test_settings_reset_does_not_mark_modpack_content_revision_as_updated():
     assert "config/mod.toml" in updated["files"]
 
 
-def test_disabled_official_mod_is_updated_in_place_and_stays_disabled(tmp_path: Path):
+def test_disabled_official_mod_is_removed_and_active_github_mod_is_downloaded(tmp_path: Path):
     old = b"official-v1"
     new = b"official-v2"
     write(tmp_path, "mods/official.jar.disabled", old)
@@ -230,13 +230,13 @@ def test_disabled_official_mod_is_updated_in_place_and_stays_disabled(tmp_path: 
         {"mods/official.jar": {"sha256": digest(old), "size": len(old)}},
         tmp_path,
     )
-    assert plan["downloads"] == []
-    assert len(plan["updates"]) == 1
-    assert plan["updates"][0]["_fiercy_disabled"] is True
+    assert [item["path"] for item in plan["downloads"]] == ["mods/official.jar"]
+    assert plan["updates"] == []
+    assert plan["removals"] == ["mods/official.jar.disabled"]
     assert plan["next_files"]["mods/official.jar"]["sha256"] == digest(new)
 
 
-def test_player_edited_disabled_mod_is_preserved_when_upstream_changes(tmp_path: Path):
+def test_player_edited_disabled_mod_is_replaced_by_active_github_mod(tmp_path: Path):
     baseline = b"official-v1"
     player_edit = b"my customised disabled mod"
     write(tmp_path, "mods/official.jar.disabled", player_edit)
@@ -246,29 +246,31 @@ def test_player_edited_disabled_mod_is_preserved_when_upstream_changes(tmp_path:
         tmp_path,
     )
     assert plan["updates"] == []
-    assert plan["downloads"] == []
-    assert plan["preserved"] == ["mods/official.jar"]
+    assert [item["path"] for item in plan["downloads"]] == ["mods/official.jar"]
+    assert plan["removals"] == ["mods/official.jar.disabled"]
+    assert plan["preserved"] == []
 
 
-def test_untracked_disabled_user_mod_blocks_upstream_collision(tmp_path: Path):
+def test_untracked_disabled_mod_is_removed_when_github_has_active_mod(tmp_path: Path):
     personal = b"my own disabled mod"
     write(tmp_path, "mods/personal.jar.disabled", personal)
     plan = build_pack_update_plan(
         [entry("mods/personal.jar", b"official with same filename")], {}, tmp_path,
     )
-    assert plan["downloads"] == []
+    assert [item["path"] for item in plan["downloads"]] == ["mods/personal.jar"]
     assert plan["updates"] == []
-    assert plan["preserved"] == ["mods/personal.jar"]
+    assert plan["removals"] == ["mods/personal.jar.disabled"]
+    assert plan["preserved"] == []
 
 
-def test_removed_disabled_mod_is_preserved_as_a_user_choice(tmp_path: Path):
+def test_removed_disabled_mod_is_removed_when_github_no_longer_has_it(tmp_path: Path):
     original = b"official disabled mod"
     write(tmp_path, "mods/removed.jar.disabled", original)
     plan = build_pack_update_plan(
         [], {"mods/removed.jar": {"sha256": digest(original), "size": len(original)}}, tmp_path,
     )
-    assert plan["removals"] == []
-    assert plan["preserved"] == ["mods/removed.jar"]
+    assert plan["removals"] == ["mods/removed.jar.disabled"]
+    assert plan["preserved"] == []
 
 
 def test_launch_requires_a_fresh_manifest_and_rejects_cached_fallback():
