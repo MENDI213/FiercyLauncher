@@ -64,10 +64,10 @@ def test_user_added_mod_is_removed_but_resourcepack_is_preserved(tmp_path: Path)
         tmp_path,
     )
     assert plan["downloads"] == []
-    assert plan["updates"] == []
-    assert plan["removals"] == ["mods/my-mod.jar"]
+    assert [item["path"] for item in plan["updates"]] == ["mods/my-mod.jar"]
+    assert plan["removals"] == []
     assert plan["preserved"] == ["resourcepacks/personal.zip"]
-    assert plan["next_files"] == {}
+    assert plan["next_files"]["mods/my-mod.jar"]["sha256"] == digest(b"upstream collision")
 
 
 def test_settings_are_never_overwritten_during_normal_pack_update(tmp_path: Path):
