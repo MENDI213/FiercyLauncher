@@ -81,9 +81,12 @@ def test_second_install_updates_official_mod_but_keeps_player_settings(tmp_path)
 
     assert second["installation_already_complete"] is False
     assert second["files_updated"] == 1
-    assert calls == [
-        "mods/example.jar", "config/mod-common.toml", "options.txt", "mods/example.jar"
-    ]
+    # Manifest entries are normalised/sorted by path before downloading;
+    # only the official mod should be downloaded again. Player settings stay untouched.
+    assert calls.count("mods/example.jar") == 2
+    assert calls.count("config/mod-common.toml") == 1
+    assert calls.count("options.txt") == 1
+    assert len(calls) == 4
     assert (worker.instance_dir / "mods/example.jar").read_bytes() == b"mod-v2"
     assert (worker.instance_dir / "config/mod-common.toml").read_bytes() == b"my-custom-config"
     assert (worker.instance_dir / "options.txt").read_bytes() == b"my-custom-options"
