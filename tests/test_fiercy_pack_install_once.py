@@ -138,7 +138,7 @@ def test_settings_reset_restores_only_config_defaultconfigs_kubejs_and_options(t
     assert (instance / "options.txt").read_bytes() == b"default-options"
 
 
-def test_legacy_profile_migrates_by_old_manifest_then_updates_only_official_files(tmp_path):
+def test_legacy_profile_migrates_and_keeps_only_manifest_mods(tmp_path):
     worker = _worker(tmp_path, existing_install=True)
     instance = worker.instance_dir
     old_revision = "a" * 40
@@ -177,11 +177,11 @@ def test_legacy_profile_migrates_by_old_manifest_then_updates_only_official_file
 
     assert set(calls) == {"mods/updated.jar", "mods/new.jar"}
     assert result["files_updated"] == 1
-    assert result["files_removed"] == 1
+    assert result["files_removed"] == 3
     assert (instance / "mods/updated.jar").read_bytes() == b"official-v2"
     assert not (instance / "mods/removed.jar").exists()
-    assert (instance / "mods/edited.jar").read_bytes() == player_edited
-    assert (instance / "mods/private.jar").read_bytes() == user_mod
+    assert not (instance / "mods/edited.jar").exists()
+    assert not (instance / "mods/private.jar").exists()
 
 
 def test_full_reset_reinstalls_all_pack_files_but_keeps_saves_and_backs_up_user_content(tmp_path):
