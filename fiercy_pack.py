@@ -890,18 +890,37 @@ class FiercyPackSyncWorker(QThread):
         # every existing file. Only missing official files are installed and
         # recorded. This avoids claiming the player's pre-existing custom mods.
         if migrating_existing and not previous:
-            downloads = []
-            next_files = {}
+            # Legacy installs have no ownership registry for settings and other
+            # non-mod files, so preserve those. The mods directory is different:
+            # build_pack_update_plan has already reconciled every JAR against
+            # GitHub and its downloads, updates and removals must remain intact.
+            is_mod_jar = lambda path: (
+                str(path).casefold().startswith("mods/")
+                and str(path).casefold().endswith(".jar")
+            )
+            downloads = [item for item in plan["downloads"] if not is_mod_jar(item["path"])]
+            updates = [item for item in plan["updates"] if not is_mod_jar(item["path"])]
+            removals = list(plan["removals"])
+            next_files = {
+                path: record for path, record in plan["next_files"].items()
+                if is_mod_jar(path)
+            }
             for entry in entries:
-                destination = _safe_destination(self.instance_dir, entry["path"])
+                relative = entry["path"]
+                if is_mod_jar(relative):
+                    continue
+                destination = _safe_destination(self.instance_dir, relative)
                 if destination.is_file() and not destination.is_symlink():
-                    plan["preserved"].append(entry["path"])
+                    plan["preserved"].append(relative)
                 else:
                     downloads.append(entry)
-                    next_files[entry["path"]] = {
+                    next_files[relative] = {
                         "sha256": entry["sha256"], "size": int(entry["size"]),
                     }
-            plan.update({"downloads": downloads, "updates": [], "removals": [], "next_files": next_files})
+            plan.update({
+                "downloads": downloads, "updates": updates,
+                "removals": removals, "next_files": next_files,
+            })
 
         downloads = list(plan["downloads"])
         updates = list(plan["updates"])
