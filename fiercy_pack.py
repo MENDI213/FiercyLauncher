@@ -740,7 +740,6 @@ class FiercyPackSyncWorker(QThread):
             and previous_revision == revision
         )
 
-<<<<<<< HEAD
         # Older launcher builds recorded the installed manifest revision but did
         # not keep per-file SHA ownership. Recover only files that still exactly
         # match the SHA values from that previous manifest. This lets official
@@ -757,23 +756,6 @@ class FiercyPackSyncWorker(QThread):
                     "Миграция FiercyZombi: восстановлено владение %d файлами по SHA-256 старой ревизии %s.",
                     legacy_adopted, previous_revision or previous_manifest.get("source", {}).get("revision", "?"),
                 )
-=======
-        # Older launcher builds wrote the installed manifest revision but did
-        # not keep per-file hashes. Rebuild that ownership list from the exact
-        # historical manifest before planning removals/updates.
-        if not previous and state_document.get("installation_complete") is True:
-            previous = self._recover_legacy_managed_state(state_document)
-
-        if (state_document.get("installation_complete") is True
-                and str(state_document.get("manifest_revision", "")) == revision):
-            self._emit(100, "Сборка уже соответствует последнему манифесту. Локальные файлы не менялись.")
-            return {
-                "files_total": len(entries), "files_downloaded": 0, "files_updated": 0,
-                "files_removed": 0, "files_unchanged": len(entries), "files_preserved": 0,
-                "installation_already_complete": True,
-                "manifest_stale": bool(stale_manifest), "manifest_warning": stale_warning,
-            }
->>>>>>> 886b564d25f20731ebbb92783d4bbbb658869adf
 
         migrating_existing = self.existing_install or bool(previous)
         plan = build_pack_update_plan(entries, previous, self.instance_dir)
