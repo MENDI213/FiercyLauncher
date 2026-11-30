@@ -1084,8 +1084,10 @@ class FiercyPackSyncWorker(QThread):
                 state_path = self.instance_dir / ".fiercy" / "managed-fiercyzombi.json"
                 cached_manifest = self._read_validated_manifest_cache(cache_path)
                 manifest, stale, warning = fetch_pack_manifest(cache_path, self._session)
-                if self.require_fresh_manifest:
-                    require_fresh_manifest_for_launch(stale, warning)
+                # A cached manifest cannot prove that the local mod list is
+                # current. Every pack operation must have verified the live
+                # GitHub manifest; never silently reconcile against stale data.
+                require_fresh_manifest_for_launch(stale, warning)
                 log.info(
                     "Получен манифест FiercyZombi: revision=%s generated_at=%s files=%d stale=%s",
                     manifest["source"]["revision"], manifest.get("generated_at", ""),
