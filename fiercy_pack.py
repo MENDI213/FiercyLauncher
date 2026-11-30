@@ -352,6 +352,55 @@ class FiercyPackSyncWorker(QThread):
         except (OSError, UnicodeError, json.JSONDecodeError):
             return {}
 
+    def _recover_legacy_managed_state(self, state_document: dict) -> dict:
+        """Recover ownership for older installs from their recorded manifest revision.
+
+        Only files whose local bytes still match the historical official SHA-256
+        are adopted. Modified files and user-added files are never claimed.
+        """
+        revision = str(state_document.get("manifest_revision") or "").strip()
+        if not revision or not re.fullmatch(r"[0-9a-f]{40,64}", revision, re.IGNORECASE):
+            return {}
+        url = f"{PACK_RAW_PREFIX}{revision}/{PACK_MANIFEST_NAME}"
+        try:
+            response = self._session.get(
+                url, timeout=(8, 25),
+                headers={"User-Agent": USER_AGENT, "Accept": "application/json",
+                         "Cache-Control": "no-cache"},
+            )
+            response.raise_for_status()
+            historical = validate_pack_manifest(response.json())
+        except (requests.RequestException, ValueError, UnicodeError, FiercyPackError) as exc:
+            log.warning("Не удалось восстановить старый манифест %s для миграции: %s", revision, exc)
+            return {}
+
+        recovered = {}
+        for entry in historical["files"]:
+            relative = entry["path"]
+            destination = _safe_destination(self.instance_dir, relative)
+            disabled = False
+            if (not destination.is_file() and relative.startswith("mods/")
+                    and relative.lower().endswith(".jar")):
+                disabled_destination = _safe_destination(self.instance_dir, relative + ".disabled")
+                if disabled_destination.is_file() and not disabled_destination.is_symlink():
+                    destination = disabled_destination
+                    disabled = True
+            if not destination.is_file() or destination.is_symlink():
+                continue
+            try:
+                local_hash = sha256_path(destination)
+            except OSError:
+                continue
+            if local_hash == str(entry["sha256"]).lower():
+                recovered[relative] = {
+                    "sha256": local_hash,
+                    "size": int(entry["size"]),
+                    "revision": revision,
+                }
+        log.info("Восстановлено %s записей владения из старого манифеста %s",
+                 len(recovered), revision)
+        return recovered
+
     @staticmethod
     def _is_settings_file(relative: str) -> bool:
         return is_settings_pack_path(relative)
@@ -470,6 +519,12 @@ class FiercyPackSyncWorker(QThread):
         previous = _load_managed_state(state_path)
         state_document = self._read_state_document(state_path)
         revision = str(manifest["source"]["revision"])
+
+        # Older launcher builds wrote the installed manifest revision but did
+        # not keep per-file hashes. Rebuild that ownership list from the exact
+        # historical manifest before planning removals/updates.
+        if not previous and state_document.get("installation_complete") is True:
+            previous = self._recover_legacy_managed_state(state_document)
 
         if (state_document.get("installation_complete") is True
                 and str(state_document.get("manifest_revision", "")) == revision):
