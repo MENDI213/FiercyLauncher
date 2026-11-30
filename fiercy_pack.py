@@ -882,6 +882,35 @@ class FiercyPackSyncWorker(QThread):
         migrating_existing = self.existing_install or bool(previous)
         plan = build_pack_update_plan(entries, previous, self.instance_dir)
 
+        # Final authoritative sweep at the worker boundary. This also covers
+        # legacy installs whose ownership state was empty or malformed.
+        manifest_mod_paths = {
+            str(item.get("path", "")).casefold()
+            for item in entries
+            if str(item.get("path", "")).casefold().startswith("mods/")
+            and str(item.get("path", "")).casefold().endswith(".jar")
+        }
+        mods_root = self.instance_dir / "mods"
+        if mods_root.is_dir() and not mods_root.is_symlink():
+            for candidate in mods_root.rglob("*"):
+                if not candidate.is_file() or candidate.is_symlink():
+                    continue
+                relative = candidate.relative_to(self.instance_dir).as_posix()
+                lowered = relative.casefold()
+                if not (lowered.endswith(".jar") or lowered.endswith(".jar.disabled")):
+                    continue
+                canonical = relative[:-9] if lowered.endswith(".jar.disabled") else relative
+                if canonical.casefold() in manifest_mod_paths:
+                    if lowered.endswith(".jar.disabled"):
+                        previous[relative] = {"sha256": sha256_path(candidate)}
+                        if relative not in plan["removals"]:
+                            plan["removals"].append(relative)
+                    continue
+                previous[relative] = {"sha256": sha256_path(candidate)}
+                if relative not in plan["removals"]:
+                    plan["removals"].append(relative)
+                plan["next_files"].pop(relative, None)
+
         # During migration from builds that predate the ownership registry, keep
         # every existing file. Only missing official files are installed and
         # recorded. This avoids claiming the player's pre-existing custom mods.
