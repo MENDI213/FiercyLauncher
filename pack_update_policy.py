@@ -304,6 +304,72 @@ def build_pack_update_plan(
             # ownership so a future update can never delete it automatically.
             preserved.append(relative)
 
+    # The mods directory is authoritative: unlike settings and resource packs,
+    # its complete contents must match the current GitHub manifest on every sync.
+    # Do not use the ownership registry to preserve unknown, edited or disabled
+    # JARs here; that old behaviour allowed stale mods to survive indefinitely.
+    manifest_mods = {
+        relative: entry
+        for relative, entry in entries.items()
+        if relative.casefold().startswith("mods/") and relative.casefold().endswith(".jar")
+    }
+    def is_mod_binary(path: str) -> bool:
+        lowered = str(path).casefold()
+        return lowered.startswith("mods/") and (
+            lowered.endswith(".jar") or lowered.endswith(".jar.disabled")
+        )
+
+    downloads[:] = [item for item in downloads if not is_mod_binary(item["path"])]
+    updates[:] = [item for item in updates if not is_mod_binary(item["path"])]
+    preserved[:] = [path for path in preserved if not is_mod_binary(path)]
+    unchanged[:] = [path for path in unchanged if not is_mod_binary(path)]
+    for path in list(next_files):
+        if is_mod_binary(path):
+            next_files.pop(path, None)
+
+    # Every manifest JAR is checked by its actual SHA-256, regardless of the
+    # previous registry or local edits. Changed files are replaced from GitHub.
+    for relative, entry in manifest_mods.items():
+        target = _safe_destination(root, relative)
+        disabled_relative = relative + ".disabled"
+        disabled_target = _safe_destination(root, disabled_relative)
+        if disabled_target.is_file() and not disabled_target.is_symlink():
+            disabled_sha = sha256_path(disabled_target)
+            previous[disabled_relative] = {"sha256": disabled_sha}
+            if disabled_relative not in removals:
+                removals.append(disabled_relative)
+
+        if not target.is_file() or target.is_symlink():
+            downloads.append(entry)
+        elif sha256_path(target) != str(entry["sha256"]).lower():
+            updates.append(entry)
+        else:
+            unchanged.append(relative)
+        next_files[relative] = {
+            "sha256": str(entry["sha256"]).lower(),
+            "size": int(entry["size"]),
+        }
+
+    # Also discover JARs that were never recorded by an older launcher. Any
+    # local JAR (including .jar.disabled) absent from GitHub is an extra mod.
+    mods_root = root / "mods"
+    if mods_root.is_dir() and not mods_root.is_symlink():
+        for candidate in mods_root.rglob("*"):
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            relative = candidate.relative_to(root).as_posix()
+            lowered = relative.casefold()
+            if not (lowered.endswith(".jar") or lowered.endswith(".jar.disabled")):
+                continue
+            canonical = relative[:-9] if lowered.endswith(".jar.disabled") else relative
+            if canonical in manifest_mods:
+                continue
+            actual_sha = sha256_path(candidate)
+            previous[relative] = {"sha256": actual_sha}
+            if relative not in removals:
+                removals.append(relative)
+            next_files.pop(relative, None)
+
     return {
         "downloads": downloads,
         "updates": updates,
