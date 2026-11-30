@@ -138,7 +138,7 @@ def test_settings_reset_restores_only_config_defaultconfigs_kubejs_and_options(t
     assert (instance / "options.txt").read_bytes() == b"default-options"
 
 
-def test_legacy_profile_migrates_by_old_manifest_then_updates_only_official_files(tmp_path):
+def test_legacy_profile_migrates_and_keeps_only_manifest_mods(tmp_path):
     worker = _worker(tmp_path, existing_install=True)
     instance = worker.instance_dir
     old_revision = "a" * 40
@@ -177,11 +177,11 @@ def test_legacy_profile_migrates_by_old_manifest_then_updates_only_official_file
 
     assert set(calls) == {"mods/updated.jar", "mods/new.jar"}
     assert result["files_updated"] == 1
-    assert result["files_removed"] == 1
+    assert result["files_removed"] == 3
     assert (instance / "mods/updated.jar").read_bytes() == b"official-v2"
     assert not (instance / "mods/removed.jar").exists()
-    assert (instance / "mods/edited.jar").read_bytes() == player_edited
-    assert (instance / "mods/private.jar").read_bytes() == user_mod
+    assert not (instance / "mods/edited.jar").exists()
+    assert not (instance / "mods/private.jar").exists()
 
 
 def test_full_reset_reinstalls_all_pack_files_but_keeps_saves_and_backs_up_user_content(tmp_path):
@@ -296,9 +296,7 @@ def test_orphaned_official_mod_is_removed_after_ownership_recovery(tmp_path):
     assert "mods/female_zombie_mod-1.21.1-1.6.jar" not in new_state["files"]
 
 
-def test_orphan_scan_failure_does_not_advance_manifest_revision(tmp_path):
-    from fiercy_pack_manifest import FiercyPackError
-
+def test_unknown_local_mod_is_removed_without_historical_ownership_lookup(tmp_path):
     worker = _worker(tmp_path, existing_install=True)
     instance = worker.instance_dir
     orphan_path = instance / "mods/unknown.jar"
@@ -309,19 +307,17 @@ def test_orphan_scan_failure_does_not_advance_manifest_revision(tmp_path):
     current_revision = "b" * 40
     state_path = instance / ".fiercy" / "managed-fiercyzombi.json"
     state_path.parent.mkdir(parents=True)
-    original_state = {
+    state_path.write_text(json.dumps({
         "schema_version": 3,
         "pack_id": "fiercyzombi",
         "manifest_revision": old_revision,
         "installation_complete": True,
         "files": {},
-    }
-    state_path.write_text(json.dumps(original_state), encoding="utf-8")
-    worker._recover_historical_removed_files = lambda manifest: None
+    }), encoding="utf-8")
 
-    with pytest.raises(FiercyPackError, match="Не удалось проверить историю"):
-        worker._install_content_once(_manifest([], current_revision), False, "")
+    result = worker._install_content_once(_manifest([], current_revision), False, "")
 
     saved_state = json.loads(state_path.read_text(encoding="utf-8"))
-    assert saved_state["manifest_revision"] == old_revision
-    assert orphan_path.read_bytes() == b"unknown local mod"
+    assert result["files_removed"] == 1
+    assert saved_state["manifest_revision"] == current_revision
+    assert not orphan_path.exists()

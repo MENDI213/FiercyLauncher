@@ -853,21 +853,17 @@ class FiercyPackSyncWorker(QThread):
         if self.existing_install and state_document.get("historical_recovery_revision") != revision:
             current_paths = {str(item.get("path", "")) for item in entries}
             has_untracked_pack_binary = False
-            for folder_name in ("mods", "tacz"):
-                folder = self.instance_dir / folder_name
-                if not folder.is_dir() or folder.is_symlink():
-                    continue
+            # Mods are now reconciled authoritatively by the current manifest;
+            # historical ownership recovery is needed only for legacy TACZ files.
+            folder = self.instance_dir / "tacz"
+            if folder.is_dir() and not folder.is_symlink():
                 for candidate in folder.rglob("*"):
                     if not candidate.is_file() or candidate.is_symlink():
                         continue
                     relative = candidate.relative_to(self.instance_dir).as_posix()
-                    if folder_name == "mods" and candidate.suffix.lower() != ".jar":
-                        continue
                     if relative not in current_paths and relative not in previous:
                         has_untracked_pack_binary = True
                         break
-                if has_untracked_pack_binary:
-                    break
             if has_untracked_pack_binary:
                 historical_files = self._recover_historical_removed_files(manifest)
                 if historical_files is None:
@@ -886,22 +882,42 @@ class FiercyPackSyncWorker(QThread):
         migrating_existing = self.existing_install or bool(previous)
         plan = build_pack_update_plan(entries, previous, self.instance_dir)
 
+        # Final authoritative sweep at the worker boundary. This also covers
+        # legacy installs whose ownership state was empty or malformed.
+        manifest_mod_paths = {
+            str(item.get("path", "")).casefold()
+            for item in entries
+            if str(item.get("path", "")).casefold().startswith("mods/")
+            and str(item.get("path", "")).casefold().endswith(".jar")
+        }
+        mods_root = self.instance_dir / "mods"
+        if mods_root.is_dir() and not mods_root.is_symlink():
+            for candidate in mods_root.rglob("*"):
+                if not candidate.is_file() or candidate.is_symlink():
+                    continue
+                relative = candidate.relative_to(self.instance_dir).as_posix()
+                lowered = relative.casefold()
+                if not (lowered.endswith(".jar") or lowered.endswith(".jar.disabled")):
+                    continue
+                canonical = relative[:-9] if lowered.endswith(".jar.disabled") else relative
+                if canonical.casefold() in manifest_mod_paths:
+                    if lowered.endswith(".jar.disabled"):
+                        previous[relative] = {"sha256": sha256_path(candidate)}
+                        if relative not in plan["removals"]:
+                            plan["removals"].append(relative)
+                    continue
+                previous[relative] = {"sha256": sha256_path(candidate)}
+                if relative not in plan["removals"]:
+                    plan["removals"].append(relative)
+                plan["next_files"].pop(relative, None)
+
         # During migration from builds that predate the ownership registry, keep
         # every existing file. Only missing official files are installed and
         # recorded. This avoids claiming the player's pre-existing custom mods.
-        if migrating_existing and not previous:
-            downloads = []
-            next_files = {}
-            for entry in entries:
-                destination = _safe_destination(self.instance_dir, entry["path"])
-                if destination.is_file() and not destination.is_symlink():
-                    plan["preserved"].append(entry["path"])
-                else:
-                    downloads.append(entry)
-                    next_files[entry["path"]] = {
-                        "sha256": entry["sha256"], "size": int(entry["size"]),
-                    }
-            plan.update({"downloads": downloads, "updates": [], "removals": [], "next_files": next_files})
+        # The update plan now already handles legacy profiles: mods are
+        # reconciled against GitHub, while untracked settings and resource packs
+        # remain protected by build_pack_update_plan.
+
 
         downloads = list(plan["downloads"])
         updates = list(plan["updates"])
@@ -1069,8 +1085,10 @@ class FiercyPackSyncWorker(QThread):
                 state_path = self.instance_dir / ".fiercy" / "managed-fiercyzombi.json"
                 cached_manifest = self._read_validated_manifest_cache(cache_path)
                 manifest, stale, warning = fetch_pack_manifest(cache_path, self._session)
-                if self.require_fresh_manifest:
-                    require_fresh_manifest_for_launch(stale, warning)
+                # A cached manifest cannot prove that the local mod list is
+                # current. Every pack operation must have verified the live
+                # GitHub manifest; never silently reconcile against stale data.
+                require_fresh_manifest_for_launch(stale, warning)
                 log.info(
                     "Получен манифест FiercyZombi: revision=%s generated_at=%s files=%d stale=%s",
                     manifest["source"]["revision"], manifest.get("generated_at", ""),
