@@ -11,10 +11,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -230,6 +232,33 @@ class FiercyPackSyncWorker(QThread):
         self._emit(34, "Игровой загрузчик готов.")
         return version_id
 
+    def _download_entries_concurrently(self, entries: list[dict], total_bytes: int,
+                                        progress_lock: threading.Lock,
+                                        progress_state: dict) -> list[tuple[str, str, int]]:
+        """Download several independent pack files at once, with one shared progress counter."""
+        if not entries:
+            return []
+        worker_count = min(8, len(entries))
+        progress_state.setdefault("started", time.monotonic())
+        self._emit(-1, f"Загрузка файлов FiercyZombi · одновременно до {worker_count} потоков…")
+        results: dict[str, tuple[str, str, int]] = {}
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="FiercyPack") as pool:
+            futures = {
+                pool.submit(self._download_one, entry, total_bytes, 0, progress_lock, progress_state): entry
+                for entry in entries
+            }
+            for future in as_completed(futures):
+                entry = futures[future]
+                self._checkpoint(0)
+                result = future.result()
+                results[entry["path"]] = result
+                self.progress.emit(
+                    -1,
+                    f"Загружено файлов сборки: {len(results)}/{len(entries)} · "
+                    f"активных потоков: {max(0, len(entries) - len(results))}",
+                )
+        return [results[entry["path"]] for entry in entries]
+
     def _download_one(self, entry: dict, total_bytes: int, initial_done: int,
                       progress_lock: threading.Lock, progress_state: dict) -> tuple[str, str, int]:
         relative = entry["path"]
@@ -276,13 +305,13 @@ class FiercyPackSyncWorker(QThread):
                                 raise FiercyPackError(f"Файл {relative} оказался больше указанного в манифесте.")
                             digest.update(chunk)
                             output.write(chunk)
-                            elapsed = max(time.monotonic() - started, 0.001)
-                            current_speed = written / elapsed / 1048576
                             with progress_lock:
                                 progress_state["downloaded"] += len(chunk)
                                 combined = initial_done + progress_state["downloaded"]
                                 total = max(1, total_bytes)
                                 pct = min(99, int(combined * 100 / total))
+                                elapsed = max(time.monotonic() - progress_state.get("started", started), 0.001)
+                                current_speed = progress_state["downloaded"] / elapsed / 1048576
                             self.progress.emit(
                                 pct,
                                 f"FiercyZombi · {relative} · {written / 1048576:.1f} МБ · {current_speed:.2f} МБ/с",
@@ -335,6 +364,84 @@ class FiercyPackSyncWorker(QThread):
             return payload if isinstance(payload, dict) else {}
         except (OSError, UnicodeError, json.JSONDecodeError):
             return {}
+
+    def _recover_legacy_managed_state(self, state_document: dict) -> dict:
+        """Recover ownership from the exact historical generated manifest.
+
+        The manifest workflow commits its output *after* the source revision,
+        so reading fiercy-manifest.json directly at the source revision can
+        return an older manifest. Find the manifest commit whose source.revision
+        matches the revision recorded by the installed launcher.
+        """
+        revision = str(state_document.get("manifest_revision") or "").strip().lower()
+        if not revision or not re.fullmatch(r"[0-9a-f]{40,64}", revision):
+            return {}
+
+        headers = {
+            "User-Agent": USER_AGENT or f"{LAUNCHER_NAME}/{LAUNCHER_VERSION}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        historical = None
+        try:
+            history_response = self._session.get(
+                f"https://api.github.com/repos/{PACK_OWNER}/{PACK_REPO}/commits",
+                params={"path": PACK_MANIFEST_NAME, "per_page": 100},
+                headers=headers,
+                timeout=(8, 25),
+            )
+            history_response.raise_for_status()
+            history = history_response.json()
+            if not isinstance(history, list):
+                raise ValueError("GitHub вернул некорректную историю манифеста")
+            for item in history:
+                commit_sha = str(item.get("sha") or "").strip()
+                if not re.fullmatch(r"[0-9a-f]{40}", commit_sha, re.IGNORECASE):
+                    continue
+                manifest_response = self._session.get(
+                    f"{PACK_RAW_PREFIX}{commit_sha}/{PACK_MANIFEST_NAME}",
+                    headers={**headers, "Accept": "application/json"},
+                    timeout=(8, 25),
+                )
+                if manifest_response.status_code == 404:
+                    continue
+                manifest_response.raise_for_status()
+                candidate = validate_pack_manifest(manifest_response.json())
+                if str(candidate["source"]["revision"]).lower() == revision:
+                    historical = candidate
+                    break
+        except (requests.RequestException, ValueError, UnicodeError, FiercyPackError) as exc:
+            log.warning("Не удалось найти исторический манифест %s для миграции: %s", revision, exc)
+            return {}
+
+        if historical is None:
+            log.warning("Исторический манифест FiercyZombi для ревизии %s не найден; файлы не будут удаляться.", revision)
+            return {}
+
+        recovered = {}
+        for entry in historical["files"]:
+            relative = entry["path"]
+            destination = _safe_destination(self.instance_dir, relative)
+            if (not destination.is_file() and relative.startswith("mods/")
+                    and relative.lower().endswith(".jar")):
+                disabled_destination = _safe_destination(self.instance_dir, relative + ".disabled")
+                if disabled_destination.is_file() and not disabled_destination.is_symlink():
+                    destination = disabled_destination
+            if not destination.is_file() or destination.is_symlink():
+                continue
+            try:
+                local_hash = sha256_path(destination)
+            except OSError:
+                continue
+            if local_hash == str(entry["sha256"]).lower():
+                recovered[relative] = {
+                    "sha256": local_hash,
+                    "size": int(entry["size"]),
+                    "revision": revision,
+                }
+        log.info("Восстановлено %s записей владения из исторического манифеста %s",
+                 len(recovered), revision)
+        return recovered
 
     @staticmethod
     def _read_validated_manifest_cache(cache_path: Path) -> dict | None:
@@ -455,6 +562,7 @@ class FiercyPackSyncWorker(QThread):
         backup_stamp = self._backup_stamp()
         self._emit(34, f"Сброс настроек FiercyZombi · {len(settings_entries)} файлов…")
         downloaded_count = 0
+        progress_state["started"] = time.monotonic()
 
         # Backup all currently tracked or repository-owned settings before any
         # replacement. Untracked files created by the player are not touched.
@@ -464,16 +572,14 @@ class FiercyPackSyncWorker(QThread):
             if destination.is_file():
                 self._backup_pack_file(entry["path"], backup_stamp)
 
-        for index, entry in enumerate(settings_entries, 1):
-            self._checkpoint(0)
-            _relative, _actual_hash, _size = self._download_one(
-                entry, total_bytes, 0, progress_lock, progress_state
-            )
-            downloaded_count += 1
-            self._emit(
-                34 + int(56 * min(total_bytes, progress_state["downloaded"]) / max(total_bytes, 1)),
-                f"Настройки восстановлены · {entry['path']} · {index}/{len(settings_entries)}",
-            )
+        reset_results = self._download_entries_concurrently(
+            settings_entries, total_bytes, progress_lock, progress_state
+        )
+        downloaded_count = len(reset_results)
+        self._emit(
+            90,
+            f"Настройки восстановлены · {downloaded_count}/{len(settings_entries)} файлов",
+        )
 
         removed_count = 0
         for relative in obsolete:
@@ -634,6 +740,7 @@ class FiercyPackSyncWorker(QThread):
             and previous_revision == revision
         )
 
+<<<<<<< HEAD
         # Older launcher builds recorded the installed manifest revision but did
         # not keep per-file SHA ownership. Recover only files that still exactly
         # match the SHA values from that previous manifest. This lets official
@@ -650,6 +757,23 @@ class FiercyPackSyncWorker(QThread):
                     "Миграция FiercyZombi: восстановлено владение %d файлами по SHA-256 старой ревизии %s.",
                     legacy_adopted, previous_revision or previous_manifest.get("source", {}).get("revision", "?"),
                 )
+=======
+        # Older launcher builds wrote the installed manifest revision but did
+        # not keep per-file hashes. Rebuild that ownership list from the exact
+        # historical manifest before planning removals/updates.
+        if not previous and state_document.get("installation_complete") is True:
+            previous = self._recover_legacy_managed_state(state_document)
+
+        if (state_document.get("installation_complete") is True
+                and str(state_document.get("manifest_revision", "")) == revision):
+            self._emit(100, "Сборка уже соответствует последнему манифесту. Локальные файлы не менялись.")
+            return {
+                "files_total": len(entries), "files_downloaded": 0, "files_updated": 0,
+                "files_removed": 0, "files_unchanged": len(entries), "files_preserved": 0,
+                "installation_already_complete": True,
+                "manifest_stale": bool(stale_manifest), "manifest_warning": stale_warning,
+            }
+>>>>>>> 886b564d25f20731ebbb92783d4bbbb658869adf
 
         migrating_existing = self.existing_install or bool(previous)
         plan = build_pack_update_plan(entries, previous, self.instance_dir)
@@ -704,11 +828,12 @@ class FiercyPackSyncWorker(QThread):
 
         downloaded_count = 0
         updated_count = 0
-        for index, entry in enumerate(total_downloads, 1):
+        progress_state["started"] = time.monotonic()
+        downloaded_results = self._download_entries_concurrently(
+            total_downloads, total_bytes, progress_lock, progress_state
+        )
+        for entry, (relative, _actual_hash, _size) in zip(total_downloads, downloaded_results):
             self._checkpoint(0)
-            relative, _actual_hash, _size = self._download_one(
-                entry, total_bytes, 0, progress_lock, progress_state
-            )
             if entry.get("_fiercy_disabled"):
                 active_path = _safe_destination(self.instance_dir, relative)
                 disabled_path = _safe_destination(self.instance_dir, relative + ".disabled")
@@ -725,7 +850,7 @@ class FiercyPackSyncWorker(QThread):
             }
             self._emit(
                 34 + int(52 * min(total_bytes, progress_state["downloaded"]) / max(total_bytes, 1)),
-                f"Файл сборки обновлён · {relative} · {index}/{len(total_downloads)}",
+                f"Файл сборки получен · {relative} · {downloaded_count}/{len(total_downloads)}",
             )
 
         removed_count = 0
