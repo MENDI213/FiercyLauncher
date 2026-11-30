@@ -517,6 +517,95 @@ class FiercyPackSyncWorker(QThread):
         )
         return None
 
+    def _recover_historical_removed_files(self, current_manifest: dict, max_manifests: int = 100) -> dict | None:
+        """Recover ownership of orphaned local mods from older published manifests.
+
+        This is a safety net for installations whose local ownership registry was
+        incomplete or whose manifest_revision was already advanced by an older
+        launcher build. Only exact SHA-256 matches of files previously published
+        by this pack are adopted; unrelated/edited user files are never deleted.
+        Returns None when GitHub history could not be checked.
+        """
+        current_paths = {
+            str(item.get("path", ""))
+            for item in current_manifest.get("files", [])
+            if isinstance(item, dict)
+        }
+        current_revision = str(current_manifest.get("source", {}).get("revision", "")).lower()
+        headers = {
+            "User-Agent": USER_AGENT or f"{LAUNCHER_NAME}/{LAUNCHER_VERSION}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Cache-Control": "no-cache",
+        }
+        recovered: dict[str, dict] = {}
+        local_hashes: dict[str, str] = {}
+        try:
+            response = self._session.get(
+                f"https://api.github.com/repos/{PACK_OWNER}/{PACK_REPO}/commits",
+                params={"path": PACK_MANIFEST_NAME, "per_page": 100},
+                headers=headers,
+                timeout=(8, 25),
+            )
+            response.raise_for_status()
+            history = response.json()
+            if not isinstance(history, list):
+                raise ValueError("GitHub вернул некорректную историю манифеста")
+
+            inspected = 0
+            for item in history:
+                if inspected >= max(1, min(int(max_manifests), 100)):
+                    break
+                commit_sha = str(item.get("sha") or "").strip()
+                if not re.fullmatch(r"[0-9a-f]{40}", commit_sha, re.IGNORECASE):
+                    continue
+                inspected += 1
+                manifest_response = self._session.get(
+                    f"{PACK_RAW_PREFIX}{commit_sha}/{PACK_MANIFEST_NAME}",
+                    headers={**headers, "Accept": "application/json"},
+                    timeout=(8, 25),
+                )
+                if manifest_response.status_code == 404:
+                    continue
+                manifest_response.raise_for_status()
+                historical = validate_pack_manifest(manifest_response.json())
+                if str(historical.get("source", {}).get("revision", "")).lower() == current_revision:
+                    continue
+
+                for entry in historical.get("files", []):
+                    relative = str(entry.get("path", ""))
+                    # Normal sync policy intentionally leaves player settings,
+                    # resource packs and shaders alone. Historical cleanup is
+                    # limited to official mod binaries and TACZ payloads.
+                    is_mod = relative.startswith("mods/") and relative.lower().endswith(".jar")
+                    is_tacz = relative.startswith("tacz/")
+                    if (not (is_mod or is_tacz) or relative in current_paths
+                            or relative in recovered):
+                        continue
+                    destination = _safe_destination(self.instance_dir, relative)
+                    if not destination.is_file() or destination.is_symlink():
+                        continue
+                    actual = local_hashes.get(relative)
+                    if actual is None:
+                        actual = sha256_path(destination)
+                        local_hashes[relative] = actual
+                    expected = str(entry.get("sha256") or "").lower()
+                    if actual == expected:
+                        recovered[relative] = {
+                            "sha256": actual,
+                            "size": int(entry["size"]),
+                            "revision": str(historical["source"]["revision"]),
+                        }
+            log.info(
+                "Историческая проверка FiercyZombi: найдено %d удалённых официальных файлов "
+                "по точному SHA-256 (проверено манифестов: %d).",
+                len(recovered), inspected,
+            )
+            return recovered
+        except (requests.RequestException, ValueError, UnicodeError, OSError, FiercyPackError) as exc:
+            log.warning("Не удалось проверить историю манифестов FiercyZombi для очистки старых модов: %s", exc)
+            return None
+
     @staticmethod
     def _is_settings_file(relative: str) -> bool:
         return is_settings_pack_path(relative)
@@ -757,6 +846,43 @@ class FiercyPackSyncWorker(QThread):
                     legacy_adopted, previous_revision or previous_manifest.get("source", {}).get("revision", "?"),
                 )
 
+        # Recover an officially published JAR that has become untracked because
+        # an older launcher advanced manifest_revision before recording its SHA.
+        # This is intentionally hash-based and limited to mods/ and tacz/ payloads.
+        history_scan_done = False
+        if self.existing_install and state_document.get("historical_recovery_revision") != revision:
+            current_paths = {str(item.get("path", "")) for item in entries}
+            has_untracked_pack_binary = False
+            for folder_name in ("mods", "tacz"):
+                folder = self.instance_dir / folder_name
+                if not folder.is_dir() or folder.is_symlink():
+                    continue
+                for candidate in folder.rglob("*"):
+                    if not candidate.is_file() or candidate.is_symlink():
+                        continue
+                    relative = candidate.relative_to(self.instance_dir).as_posix()
+                    if folder_name == "mods" and candidate.suffix.lower() != ".jar":
+                        continue
+                    if relative not in current_paths and relative not in previous:
+                        has_untracked_pack_binary = True
+                        break
+                if has_untracked_pack_binary:
+                    break
+            if has_untracked_pack_binary:
+                historical_files = self._recover_historical_removed_files(manifest)
+                if historical_files is None:
+                    raise FiercyPackError(
+                        "Не удалось проверить историю FiercyZombi на GitHub. "
+                        "Существующие моды не удалены и версия локального манифеста не обновлена. "
+                        "Проверь интернет и повтори проверку."
+                    )
+                for relative, record in historical_files.items():
+                    if relative not in previous:
+                        previous[relative] = record
+                        legacy_adopted += 1
+                state_document["historical_recovery_revision"] = revision
+                history_scan_done = True
+
         migrating_existing = self.existing_install or bool(previous)
         plan = build_pack_update_plan(entries, previous, self.instance_dir)
 
@@ -877,6 +1003,10 @@ class FiercyPackSyncWorker(QThread):
             "installation_complete": True,
             "installation_mode": "managed-updates",
             "manifest_stale": bool(stale_manifest),
+            "historical_recovery_revision": (
+                revision if history_scan_done
+                else str(state_document.get("historical_recovery_revision") or "")
+            ),
             "files": next_files,
         })
         for directory in MANAGED_ROOTS:
