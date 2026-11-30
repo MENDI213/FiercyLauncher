@@ -251,3 +251,74 @@ def test_full_reset_failure_rolls_back_original_pack_files(tmp_path):
     assert (instance / "config/custom.toml").read_bytes() == b"my config"
     assert not (instance / "mods/official.jar").exists()
     assert (instance / "saves/world/level.dat").read_bytes() == b"keep my world"
+
+
+def test_orphaned_official_mod_is_removed_after_ownership_recovery(tmp_path):
+    """A previous launcher may have advanced the revision but lost the file SHA."""
+    worker = _worker(tmp_path, existing_install=True)
+    instance = worker.instance_dir
+    orphan = b"official female zombie mod"
+    orphan_path = instance / "mods/female_zombie_mod-1.21.1-1.6.jar"
+    orphan_path.parent.mkdir(parents=True)
+    orphan_path.write_bytes(orphan)
+
+    old_revision = "a" * 40
+    current_revision = "b" * 40
+    state_path = instance / ".fiercy" / "managed-fiercyzombi.json"
+    state_path.parent.mkdir(parents=True)
+    state_path.write_text(json.dumps({
+        "schema_version": 3,
+        "pack_id": "fiercyzombi",
+        "manifest_revision": old_revision,
+        "installation_complete": True,
+        "files": {},
+    }), encoding="utf-8")
+
+    worker._recover_historical_removed_files = lambda manifest: {
+        "mods/female_zombie_mod-1.21.1-1.6.jar": {
+            "sha256": hashlib.sha256(orphan).hexdigest(),
+            "size": len(orphan),
+            "revision": old_revision,
+        }
+    }
+
+    result = worker._install_content_once(_manifest([], current_revision), False, "")
+
+    assert result["files_removed"] == 1
+    assert not orphan_path.exists()
+    backup_root = Path(result["backup_directory"])
+    assert (backup_root / "mods/female_zombie_mod-1.21.1-1.6.jar").read_bytes() == orphan
+    new_state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert new_state["manifest_revision"] == current_revision
+    assert "mods/female_zombie_mod-1.21.1-1.6.jar" not in new_state["files"]
+
+
+def test_orphan_scan_failure_does_not_advance_manifest_revision(tmp_path):
+    from fiercy_pack_manifest import FiercyPackError
+
+    worker = _worker(tmp_path, existing_install=True)
+    instance = worker.instance_dir
+    orphan_path = instance / "mods/unknown.jar"
+    orphan_path.parent.mkdir(parents=True)
+    orphan_path.write_bytes(b"unknown local mod")
+
+    old_revision = "a" * 40
+    current_revision = "b" * 40
+    state_path = instance / ".fiercy" / "managed-fiercyzombi.json"
+    state_path.parent.mkdir(parents=True)
+    original_state = {
+        "schema_version": 3,
+        "pack_id": "fiercyzombi",
+        "manifest_revision": old_revision,
+        "installation_complete": True,
+        "files": {},
+    }
+    state_path.write_text(json.dumps(original_state), encoding="utf-8")
+    worker._recover_historical_removed_files = lambda manifest: None
+
+    with pytest.raises(FiercyPackError, match="Не удалось проверить историю"):
+        worker._install_content_once(_manifest([], current_revision), False, "")
+
+    saved_state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert saved_state["manifest_revision"] == old_revision
+    assert orphan_path.read_bytes() == b"unknown local mod"
