@@ -354,38 +354,67 @@ class FiercyPackSyncWorker(QThread):
             return {}
 
     def _recover_legacy_managed_state(self, state_document: dict) -> dict:
-        """Recover ownership for older installs from their recorded manifest revision.
+        """Recover ownership from the exact historical generated manifest.
 
-        Only files whose local bytes still match the historical official SHA-256
-        are adopted. Modified files and user-added files are never claimed.
+        The manifest workflow commits its output *after* the source revision,
+        so reading fiercy-manifest.json directly at the source revision can
+        return an older manifest. Find the manifest commit whose source.revision
+        matches the revision recorded by the installed launcher.
         """
-        revision = str(state_document.get("manifest_revision") or "").strip()
-        if not revision or not re.fullmatch(r"[0-9a-f]{40,64}", revision, re.IGNORECASE):
+        revision = str(state_document.get("manifest_revision") or "").strip().lower()
+        if not revision or not re.fullmatch(r"[0-9a-f]{40,64}", revision):
             return {}
-        url = f"{PACK_RAW_PREFIX}{revision}/{PACK_MANIFEST_NAME}"
+
+        headers = {
+            "User-Agent": USER_AGENT or f"{LAUNCHER_NAME}/{LAUNCHER_VERSION}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        historical = None
         try:
-            response = self._session.get(
-                url, timeout=(8, 25),
-                headers={"User-Agent": USER_AGENT, "Accept": "application/json",
-                         "Cache-Control": "no-cache"},
+            history_response = self._session.get(
+                f"https://api.github.com/repos/{PACK_OWNER}/{PACK_REPO}/commits",
+                params={"path": PACK_MANIFEST_NAME, "per_page": 100},
+                headers=headers,
+                timeout=(8, 25),
             )
-            response.raise_for_status()
-            historical = validate_pack_manifest(response.json())
+            history_response.raise_for_status()
+            history = history_response.json()
+            if not isinstance(history, list):
+                raise ValueError("GitHub вернул некорректную историю манифеста")
+            for item in history:
+                commit_sha = str(item.get("sha") or "").strip()
+                if not re.fullmatch(r"[0-9a-f]{40}", commit_sha, re.IGNORECASE):
+                    continue
+                manifest_response = self._session.get(
+                    f"{PACK_RAW_PREFIX}{commit_sha}/{PACK_MANIFEST_NAME}",
+                    headers={**headers, "Accept": "application/json"},
+                    timeout=(8, 25),
+                )
+                if manifest_response.status_code == 404:
+                    continue
+                manifest_response.raise_for_status()
+                candidate = validate_pack_manifest(manifest_response.json())
+                if str(candidate["source"]["revision"]).lower() == revision:
+                    historical = candidate
+                    break
         except (requests.RequestException, ValueError, UnicodeError, FiercyPackError) as exc:
-            log.warning("Не удалось восстановить старый манифест %s для миграции: %s", revision, exc)
+            log.warning("Не удалось найти исторический манифест %s для миграции: %s", revision, exc)
+            return {}
+
+        if historical is None:
+            log.warning("Исторический манифест FiercyZombi для ревизии %s не найден; файлы не будут удаляться.", revision)
             return {}
 
         recovered = {}
         for entry in historical["files"]:
             relative = entry["path"]
             destination = _safe_destination(self.instance_dir, relative)
-            disabled = False
             if (not destination.is_file() and relative.startswith("mods/")
                     and relative.lower().endswith(".jar")):
                 disabled_destination = _safe_destination(self.instance_dir, relative + ".disabled")
                 if disabled_destination.is_file() and not disabled_destination.is_symlink():
                     destination = disabled_destination
-                    disabled = True
             if not destination.is_file() or destination.is_symlink():
                 continue
             try:
@@ -398,7 +427,7 @@ class FiercyPackSyncWorker(QThread):
                     "size": int(entry["size"]),
                     "revision": revision,
                 }
-        log.info("Восстановлено %s записей владения из старого манифеста %s",
+        log.info("Восстановлено %s записей владения из исторического манифеста %s",
                  len(recovered), revision)
         return recovered
 
