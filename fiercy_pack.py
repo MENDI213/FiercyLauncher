@@ -853,21 +853,17 @@ class FiercyPackSyncWorker(QThread):
         if self.existing_install and state_document.get("historical_recovery_revision") != revision:
             current_paths = {str(item.get("path", "")) for item in entries}
             has_untracked_pack_binary = False
-            for folder_name in ("mods", "tacz"):
-                folder = self.instance_dir / folder_name
-                if not folder.is_dir() or folder.is_symlink():
-                    continue
+            # Mods are now reconciled authoritatively by the current manifest;
+            # historical ownership recovery is needed only for legacy TACZ files.
+            folder = self.instance_dir / "tacz"
+            if folder.is_dir() and not folder.is_symlink():
                 for candidate in folder.rglob("*"):
                     if not candidate.is_file() or candidate.is_symlink():
                         continue
                     relative = candidate.relative_to(self.instance_dir).as_posix()
-                    if folder_name == "mods" and candidate.suffix.lower() != ".jar":
-                        continue
                     if relative not in current_paths and relative not in previous:
                         has_untracked_pack_binary = True
                         break
-                if has_untracked_pack_binary:
-                    break
             if has_untracked_pack_binary:
                 historical_files = self._recover_historical_removed_files(manifest)
                 if historical_files is None:
