@@ -7,6 +7,10 @@ from pathlib import Path
 
 from fiercy_pack_manifest import FiercyPackError, MANAGED_ROOTS
 
+# A full reset clears only the core pack directories. Other managed roots may
+# contain player-owned maps, datapacks, TACZ payloads, resource packs or shaders.
+FULL_RESET_ROOTS = frozenset({"mods", "config", "defaultconfigs", "kubejs"})
+
 FULL_RESET_ROOT_FILES = (
     "options.txt",
     "optionsshaders.txt",
@@ -88,10 +92,10 @@ def snapshot_full_reset(instance_dir: str | Path, backup_stamp: str) -> Path:
 
 
 def clear_full_reset_content(instance_dir: str | Path) -> None:
-    """Clear the pack-owned folders and common options files, leaving saves/logs."""
+    """Clear only core pack directories and options; preserve player-content roots."""
     root = Path(instance_dir).expanduser().resolve()
     _preflight_instance(root)
-    for folder_name in sorted(MANAGED_ROOTS):
+    for folder_name in sorted(FULL_RESET_ROOTS):
         target = root / folder_name
         if target.exists():
             shutil.rmtree(target)

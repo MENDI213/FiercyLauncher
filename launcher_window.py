@@ -1985,8 +1985,9 @@ class LauncherWindow(QMainWindow):
         self.fiercyzombi_full_reset_button.setMinimumHeight(44)
         self.fiercyzombi_full_reset_button.setEnabled(False)
         self.fiercyzombi_full_reset_button.setToolTip(
-            "Полностью очистить папки сборки, включая mods, config, TACZ, ресурспаки, шейдеры и options, "
-            "а затем заново загрузить файлы. Перед очисткой создаётся резервная копия."
+            "Очищает mods, config, defaultconfigs, kubejs и options*.txt. "
+            "Datapacks, TACZ, ресурспаки и шейдеры не очищаются целиком: обновляются только файлы из манифеста. "
+            "Миры, Xaero и экспортированные карты сохраняются."
         )
         self.fiercyzombi_full_reset_button.clicked.connect(self.full_reset_fiercyzombi)
         actions.addWidget(self.fiercyzombi_full_reset_button)
@@ -2029,9 +2030,11 @@ class LauncherWindow(QMainWindow):
         layout.addWidget(files_card)
 
         settings_note = QLabel(
-            "Обычное обновление сохраняет твои локальные конфиги и дополнения. «Сбросить настройки» обновляет только "
-            "конфиги и options.txt; «Полный сброс сборки» очищает папки модпака и заново скачивает их, "
-            "предварительно сохранив полную резервную копию. Миры и логи не затрагиваются."
+            "Обычное обновление сохраняет локальные настройки. «Сбросить настройки» восстанавливает config, "
+            "defaultconfigs, kubejs и options.txt. «Полный сброс» очищает mods, config, defaultconfigs, kubejs "
+            "и options*.txt с резервной копией. Папки tacz, datapacks, resourcepacks и shaderpacks не стираются "
+            "целиком: заменяются только файлы из манифеста, остальные сохраняются. Миры saves, xaero, "
+            "резервные копии Xaero, map exports, screenshots и logs не затрагиваются."
         )
         settings_note.setObjectName("Muted")
         settings_note.setWordWrap(True)
@@ -2165,11 +2168,13 @@ class LauncherWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "Полный сброс FiercyZombi",
-            "ВНИМАНИЕ: будет полностью очищено содержимое папок сборки и заново загружена официальная версия с GitHub.\n\n"
-            "Будут удалены и заменены: mods, config, defaultconfigs, kubejs, tacz, resourcepacks, "
-            "shaderpacks, datapacks и файлы options*.txt. Это удалит также личные моды, собственные конфиги, "
-            "ресурспаки и шейдеры из этой папки.\n\n"
-            "Миры (saves), скриншоты, логи, папки других профилей и сам Minecraft/NeoForge не удаляются.\n\n"
+            "ВНИМАНИЕ: будет выполнен полный сброс основных файлов FiercyZombi с GitHub.\n\n"
+            "Будут очищены mods, config, defaultconfigs, kubejs и файлы options*.txt. Личные файлы внутри этих "
+            "четырёх папок тоже будут заменены/удалены, но сначала попадут в резервную копию.\n\n"
+            "Папки tacz, datapacks, resourcepacks и shaderpacks НЕ очищаются целиком: файлы, которые есть "
+            "в текущем манифесте, обновятся по своим путям, остальные файлы сохранятся.\n\n"
+            "Миры saves, папка xaero и резервные копии waypoint, map exports, screenshots, logs и другие "
+            "корневые папки не затрагиваются.\n\n"
             "Перед очисткой лаунчер создаст полную резервную копию. Продолжить?",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
@@ -2271,7 +2276,7 @@ class LauncherWindow(QMainWindow):
                 ("FiercyZombi · обязательная проверка перед запуском" if require_fresh_manifest else
                  ("FiercyZombi · восстановление NeoForge" if runtime_only else
                   ("FiercyZombi · проверка обновлений" if existing_install else "FiercyZombi · первая установка")))),
-                ("Полная очистка папок сборки с резервной копией и повторная загрузка всех файлов."
+                ("Сброс mods/config/defaultconfigs/kubejs и options с резервной копией; карты и дополнительные папки сохраняются."
                  if full_reset else
                 ("Восстановление config/defaultconfigs/kubejs/options.txt; моды не меняются."
                  if reset_settings else

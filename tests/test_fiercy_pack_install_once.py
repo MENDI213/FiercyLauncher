@@ -184,7 +184,7 @@ def test_legacy_profile_migrates_and_keeps_only_manifest_mods(tmp_path):
     assert not (instance / "mods/private.jar").exists()
 
 
-def test_full_reset_reinstalls_all_pack_files_but_keeps_saves_and_backs_up_user_content(tmp_path):
+def test_full_reset_reinstalls_pack_files_without_clearing_player_data_roots(tmp_path):
     worker = _worker(tmp_path, existing_install=True)
     instance = worker.instance_dir
     (instance / "mods").mkdir(parents=True)
@@ -192,31 +192,63 @@ def test_full_reset_reinstalls_all_pack_files_but_keeps_saves_and_backs_up_user_
     (instance / "config").mkdir(parents=True)
     (instance / "config/custom.toml").write_bytes(b"my config")
     (instance / "options.txt").write_bytes(b"my options")
-    (instance / "saves/world").mkdir(parents=True)
-    (instance / "saves/world/level.dat").write_bytes(b"keep my world")
+
+    player_data = {
+        "datapacks/custom-map.zip": b"my datapack",
+        "tacz/custom-tacpack.zip": b"my tac pack",
+        "resourcepacks/personal.zip": b"my resource pack",
+        "resourcepacks/official.zip": b"old official resource pack",
+        "shaderpacks/personal.zip": b"my shader",
+        "shaderpacks/official.zip": b"old official shader",
+        "xaero/world-map/test-map.dat": b"my explored map",
+        "XaeroWaypoints_BACKUP240807/waypoints.txt": b"my waypoint backup",
+        "map exports/my-map.zip": b"my exported map",
+        "saves/world/level.dat": b"keep my world",
+        "screenshots/keep.png": b"keep screenshot",
+    }
+    for relative, content in player_data.items():
+        target = instance / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+
     calls: list[str] = []
     _fake_download(worker, calls)
     entries = [
         _entry("mods/official.jar", b"official mod"),
         _entry("config/default.toml", b"official config"),
         _entry("options.txt", b"default options"),
+        _entry("resourcepacks/official.zip", b"new official resource pack"),
+        _entry("shaderpacks/official.zip", b"new official shader"),
+        _entry("tacz/official-tacpack.zip", b"official tac pack"),
+        _entry("datapacks/official-map.zip", b"official datapack"),
     ]
 
     result = worker._full_reset_pack(_manifest(entries))
 
     assert result["full_reset"] is True
-    assert result["files_downloaded"] == 3
+    assert result["files_downloaded"] == len(entries)
     assert set(calls) == {item["path"] for item in entries}
     assert (instance / "mods/official.jar").read_bytes() == b"official mod"
     assert not (instance / "mods/private.jar").exists()
     assert not (instance / "config/custom.toml").exists()
     assert (instance / "config/default.toml").read_bytes() == b"official config"
     assert (instance / "options.txt").read_bytes() == b"default options"
-    assert (instance / "saves/world/level.dat").read_bytes() == b"keep my world"
+
+    for relative, expected in player_data.items():
+        target = instance / relative
+        if relative == "resourcepacks/official.zip":
+            assert target.read_bytes() == b"new official resource pack"
+        elif relative == "shaderpacks/official.zip":
+            assert target.read_bytes() == b"new official shader"
+        else:
+            assert target.read_bytes() == expected
+
     backup = Path(result["backup_directory"])
     assert (backup / "mods/private.jar").read_bytes() == b"my private mod"
     assert (backup / "config/custom.toml").read_bytes() == b"my config"
     assert (backup / "options.txt").read_bytes() == b"my options"
+    assert (backup / "resourcepacks/personal.zip").read_bytes() == b"my resource pack"
+    assert (backup / "datapacks/custom-map.zip").read_bytes() == b"my datapack"
 
 
 def test_full_reset_failure_rolls_back_original_pack_files(tmp_path):

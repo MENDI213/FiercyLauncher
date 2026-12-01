@@ -16,7 +16,7 @@ def write(root: Path, relative: str, data: bytes) -> Path:
     return target
 
 
-def test_full_reset_snapshot_and_restore_cover_pack_roots_but_not_saves_or_logs(tmp_path):
+def test_full_reset_preserves_player_content_roots_and_restores_backup(tmp_path):
     instance = tmp_path / "instance"
     originals = {
         "mods/private.jar": b"private mod",
@@ -34,6 +34,9 @@ def test_full_reset_snapshot_and_restore_cover_pack_roots_but_not_saves_or_logs(
         "saves/world/level.dat": b"keep world",
         "screenshots/keep.png": b"keep screenshot",
         "logs/latest.log": b"keep log",
+        "xaero/world-map/test-map.dat": b"keep map tiles",
+        "XaeroWaypoints_BACKUP240807/waypoints.txt": b"keep waypoints",
+        "map exports/exported-map.zip": b"keep map export",
         ".fiercy/managed-fiercyzombi.json": b"keep installation state until commit",
     }
     for relative, data in originals.items():
@@ -42,15 +45,24 @@ def test_full_reset_snapshot_and_restore_cover_pack_roots_but_not_saves_or_logs(
     backup = snapshot_full_reset(instance, "test-run")
     clear_full_reset_content(instance)
 
-    for relative in list(originals):
+    reset_roots = ("mods/", "config/", "defaultconfigs/", "kubejs/")
+    reset_files = {"options.txt", "optionsof.txt", "optionsshaders.txt", "optionsprofiles.txt"}
+    for relative, expected in originals.items():
         target = instance / relative
-        if relative.startswith(("saves/", "screenshots/", "logs/", ".fiercy/")):
-            assert target.read_bytes() == originals[relative]
-        else:
+        if relative.startswith(reset_roots) or relative in reset_files:
             assert not target.exists()
+        else:
+            assert target.read_bytes() == expected
+
     for folder in ("mods", "config", "defaultconfigs", "kubejs", "tacz",
                    "resourcepacks", "shaderpacks", "datapacks"):
         assert (instance / folder).is_dir()
+
+    # Snapshot all managed roots so rollback can restore files overwritten by
+    # manifest downloads in player-content roots without deleting them on success.
+    for relative, expected in originals.items():
+        if relative.startswith(("tacz/", "resourcepacks/", "shaderpacks/", "datapacks/")):
+            assert (backup / relative).read_bytes() == expected
 
     # Simulate partial download, then verify rollback brings every file back.
     write(instance, "mods/new-official.jar", b"partial new install")
