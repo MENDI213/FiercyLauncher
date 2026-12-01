@@ -128,7 +128,9 @@ def build_pack_update_plan(
     next_files: dict[str, dict[str, Any]] = {}
 
     previous_exists = bool(previous)
-    protected_user_roots = {"resourcepacks", "shaderpacks"}
+    # Datapacks may contain custom map content. Preserve them on ordinary updates,
+    # just like player resource packs and shaders; only install missing defaults.
+    protected_user_roots = {"resourcepacks", "shaderpacks", "datapacks"}
 
     for relative, entry in entries.items():
         destination = root.joinpath(*PurePosixPath(relative).parts)

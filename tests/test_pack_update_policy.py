@@ -349,3 +349,43 @@ def test_legacy_migration_recognises_disabled_official_mod_without_reenabling_it
         tmp_path,
     )
     assert set(registry) == {"mods/disabled.jar"}
+
+
+
+def test_datapacks_with_custom_map_content_are_preserved_on_regular_updates(tmp_path: Path):
+    custom_map = b"player map datapack"
+    write(tmp_path, "datapacks/my-custom-map.zip", custom_map)
+    plan = build_pack_update_plan(
+        [entry("datapacks/my-custom-map.zip", b"new repository file")],
+        {"datapacks/my-custom-map.zip": {"sha256": digest(b"old repository file"), "size": 1}},
+        tmp_path,
+    )
+    assert plan["downloads"] == []
+    assert plan["updates"] == []
+    assert plan["removals"] == []
+    assert "datapacks/my-custom-map.zip" in plan["preserved"]
+    assert plan["next_files"]["datapacks/my-custom-map.zip"]["sha256"] == digest(b"old repository file")
+    assert (tmp_path / "datapacks/my-custom-map.zip").read_bytes() == custom_map
+
+
+def test_removed_tracked_datapack_is_preserved_on_regular_updates(tmp_path: Path):
+    custom_map = b"custom map datapack"
+    write(tmp_path, "datapacks/custom-map.zip", custom_map)
+    plan = build_pack_update_plan(
+        [],
+        {"datapacks/custom-map.zip": {"sha256": digest(custom_map), "size": len(custom_map)}},
+        tmp_path,
+    )
+    assert plan["removals"] == []
+    assert plan["preserved"] == ["datapacks/custom-map.zip"]
+    assert "datapacks/custom-map.zip" in plan["next_files"]
+    assert (tmp_path / "datapacks/custom-map.zip").read_bytes() == custom_map
+
+
+def test_first_install_still_downloads_missing_manifest_datapacks(tmp_path: Path):
+    plan = build_pack_update_plan(
+        [entry("datapacks/official-map-content.zip", b"official map content")],
+        {},
+        tmp_path,
+    )
+    assert [item["path"] for item in plan["downloads"]] == ["datapacks/official-map-content.zip"]
