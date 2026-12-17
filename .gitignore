@@ -32,3 +32,10 @@ htmlcov/
 .env
 .env.*
 !.env.example
+
+# локальные секреты и админ-настройки — не коммитить
+config/secrets.local.json
+config/server.local.json
+*.pfx
+*.pem
+release_private.key

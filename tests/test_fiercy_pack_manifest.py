@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 
-from fiercy_pack_manifest import (
+from core.fiercy_pack_manifest import (
     FiercyPackError,
     _safe_destination,
     is_settings_pack_path,

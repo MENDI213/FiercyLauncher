@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from secure_archive import validate_zip, safe_extract_zip
+from core.secure_archive import validate_zip, safe_extract_zip
 
 
 def make_zip(path: Path, files: dict[str, bytes]) -> Path:

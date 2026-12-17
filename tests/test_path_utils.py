@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from path_utils import migrate_game_data, resolve_launcher_root, selected_base_from_root
+from utils.path_utils import migrate_game_data, resolve_launcher_root, selected_base_from_root
 
 
 class LauncherPathTests(unittest.TestCase):

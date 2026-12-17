@@ -10,6 +10,11 @@ permissions:
 jobs:
   windows-release:
     runs-on: windows-latest
+    env:
+      CODE_SIGN_PFX_BASE64: ${{ secrets.CODE_SIGN_PFX_BASE64 }}
+      CODE_SIGN_PFX_PASSWORD: ${{ secrets.CODE_SIGN_PFX_PASSWORD }}
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+      CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -25,21 +30,55 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          $versionLine = Select-String -Path version.py -Pattern '^LAUNCHER_VERSION\s*=\s*"([^"]+)"'
+          $versionLine = Select-String -Path config/version.py -Pattern '^LAUNCHER_VERSION\s*=\s*"([^"]+)"'
           $appVersion = $versionLine.Matches[0].Groups[1].Value
           $tagVersion = $env:RELEASE_TAG.TrimStart('v', 'V')
-          if ($appVersion -ne $tagVersion) { throw "version.py has $appVersion but tag is $tagVersion" }
+          if ($appVersion -ne $tagVersion) { throw "config/version.py has $appVersion but tag is $tagVersion" }
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
+      - name: Embed CurseForge key (optional)
+        if: ${{ env.CURSEFORGE_API_KEY != '' }}
+        shell: pwsh
+        run: |
+          '{"curseforge_api_key": "' + $env:CURSEFORGE_API_KEY + '"}' | Set-Content -Encoding utf8 config/secrets.local.json
+
+      - name: Generate version resource
+        run: python tools/make_version_info.py
+
       - name: Build launcher and updater
         run: |
           python -m PyInstaller --noconfirm --clean launcher.spec
           python -m PyInstaller --noconfirm --clean updater_helper.spec --distpath dist/updater --workpath build/updater
           Copy-Item -Force dist/updater/FiercyUpdater.exe dist/FiercyLauncher/FiercyUpdater.exe
+
+      - name: Sign executables (optional)
+        if: ${{ env.CODE_SIGN_PFX_BASE64 != '' }}
+        shell: pwsh
+        env:
+          CODE_SIGN_PFX_BASE64: ${{ secrets.CODE_SIGN_PFX_BASE64 }}
+          CODE_SIGN_PFX_PASSWORD: ${{ secrets.CODE_SIGN_PFX_PASSWORD }}
+        run: |
+          ./installer/sign.ps1 -Files dist/FiercyLauncher/FiercyLauncher.exe,dist/FiercyLauncher/FiercyUpdater.exe
+
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        env:
+          CODE_SIGN_PFX_BASE64: ${{ secrets.CODE_SIGN_PFX_BASE64 }}
+          CODE_SIGN_PFX_PASSWORD: ${{ secrets.CODE_SIGN_PFX_PASSWORD }}
+        run: |
+          New-Item -ItemType Directory -Force -Path release_assets | Out-Null
+          $version = "${{ github.ref_name }}".TrimStart('v','V')
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          if ($env:CODE_SIGN_PFX_BASE64) {
+            & $iscc "/DAppVersion=$version" "/DSignCommand=1" "/Sfiercysign=powershell -NoProfile -File $PWD\installer\sign.ps1 -Files `$f" installer/FiercyLauncher.iss
+          } else {
+            & $iscc "/DAppVersion=$version" installer/FiercyLauncher.iss
+          }
 
       - name: Build bootstrap setup installer
         run: |
@@ -49,6 +88,13 @@ jobs:
 
       - name: Package release assets
         run: python package_release.py
+
+      - name: Sign release checksums (Ed25519)
+        if: ${{ env.RELEASE_SIGNING_KEY != '' }}
+        shell: pwsh
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: python tools/release_keys.py sign release_assets/SHA256SUMS.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -60,3 +106,5 @@ jobs:
             release_assets/FiercyLauncher-win64.zip
             release_assets/SHA256SUMS.txt
             release_assets/FiercySetup.exe
+            release_assets/FiercyLauncher-Setup.exe
+            release_assets/SHA256SUMS.txt.sig

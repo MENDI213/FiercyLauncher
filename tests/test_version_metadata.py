@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from version_metadata import read_version_metadata
+from utils.version_metadata import read_version_metadata
 
 
 class VersionMetadataTests(unittest.TestCase):

@@ -13,24 +13,26 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from tls_bootstrap import configure_tls_bundle
+from services.tls_bootstrap import configure_tls_bundle
 
 # Do this before requests creates its first Session.
 configure_tls_bundle()
 
 import requests
-from update_download import download_verified_asset
-from secure_archive import validate_zip, safe_extract_zip
-from github_service import _safe_github_get
-from tls_bootstrap import resolve_ca_bundle
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from services.update_download import download_verified_asset
+from core.secure_archive import validate_zip, safe_extract_zip
+from services.github_service import _safe_github_get
+from services.remote_sources import remote_url, allowed_remote_hosts
+from services.tls_bootstrap import resolve_ca_bundle
+from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import (
     QApplication, QDialog, QLabel, QLineEdit, QPushButton, QVBoxLayout,
     QHBoxLayout, QProgressBar, QFileDialog, QCheckBox, QFrame,
 )
 
 REPOSITORY = "MENDI213/FiercyLauncher"
-API_LATEST = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
+API_LATEST = remote_url("latest_release_api", f"https://api.github.com/repos/{REPOSITORY}/releases/latest")
 USER_AGENT = "FiercySetup/1.0"
 
 
@@ -109,7 +111,7 @@ class InstallWorker(QThread):
             headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
             self.progress.emit(5, "Получение последнего релиза GitHub…")
             response = _safe_github_get(
-                API_LATEST, allowed_hosts={"api.github.com"}, timeout=(8, 30), headers=headers,
+                API_LATEST, allowed_hosts={"api.github.com"} | allowed_remote_hosts(), timeout=(8, 30), headers=headers,
             )
             response.raise_for_status()
             release = response.json()
@@ -121,7 +123,7 @@ class InstallWorker(QThread):
 
             self.progress.emit(12, "Проверка контрольной суммы релиза…")
             sums_response = _safe_github_get(
-                sums_asset["browser_download_url"], allowed_hosts={"github.com"},
+                sums_asset["browser_download_url"], allowed_hosts={"github.com"} | allowed_remote_hosts(),
                 timeout=(8, 30), headers=headers,
             )
             sums_response.raise_for_status()
@@ -137,7 +139,7 @@ class InstallWorker(QThread):
             if len(expected) != 64:
                 raise RuntimeError("В релизе нет корректного SHA-256 для Windows-пакета.")
 
-            cache_root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "FiercyLauncher" / "cache"
+            cache_root = self.base_dir / "FiercyLauncherData" / "cache"
             cache_root.mkdir(parents=True, exist_ok=True)
             release_tag = str(release.get("tag_name", "latest")).replace("/", "_").replace("\\", "_")
             archive_path = cache_root / f"{release_tag}-{package['name']}"
@@ -265,6 +267,10 @@ class SetupWindow(QDialog):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Установка FiercyLauncher")
+        resource_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        installer_icon = resource_root / "assets" / "icon.ico"
+        if installer_icon.is_file():
+            self.setWindowIcon(QIcon(str(installer_icon)))
         self.setFixedSize(600, 390)
         self.setStyleSheet("""
             QDialog { background:#0b1020; color:#f4f6ff; border:1px solid #2c3a58; border-radius:18px; }
@@ -364,9 +370,10 @@ class SetupWindow(QDialog):
             message += "\nНо ярлык не удалось создать: " + self.worker.shortcut_error[:220]
         elif self.worker and not self.worker.create_desktop_shortcut:
             message += "\nСоздание ярлыка пропущено по твоему выбору."
-        self.status.setText(message)
+        self.status.setText(message + "\nFiercyLauncher уже запускается. Это окно закроется автоматически.")
         self.install_button.setText("Установлено")
         self.install_button.setEnabled(False)
+        QTimer.singleShot(900, self.accept)
 
     def on_error(self, message: str):
         self.status.setText("Не удалось установить лаунчер:\n" + message)
@@ -377,6 +384,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("FiercySetup")
     window = SetupWindow()
+    if not window.windowIcon().isNull():
+        app.setWindowIcon(window.windowIcon())
     window.show()
     return app.exec_()
 

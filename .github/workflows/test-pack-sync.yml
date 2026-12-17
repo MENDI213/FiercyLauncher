@@ -3,20 +3,20 @@ name: Test FiercyZombi pack synchronization
 on:
   push:
     paths:
-      - "fiercy_pack.py"
-      - "fiercy_pack_manifest.py"
-      - "pack_update_policy.py"
-      - "pack_full_reset.py"
+      - "core/fiercy_pack.py"
+      - "core/fiercy_pack_manifest.py"
+      - "core/pack_update_policy.py"
+      - "core/pack_full_reset.py"
       - "tests/test_fiercy_pack_install_once.py"
       - "tests/test_pack_full_reset.py"
       - "tests/test_pack_update_policy.py"
       - ".github/workflows/test-pack-sync.yml"
   pull_request:
     paths:
-      - "fiercy_pack.py"
-      - "fiercy_pack_manifest.py"
-      - "pack_update_policy.py"
-      - "pack_full_reset.py"
+      - "core/fiercy_pack.py"
+      - "core/fiercy_pack_manifest.py"
+      - "core/pack_update_policy.py"
+      - "core/pack_full_reset.py"
       - "tests/test_fiercy_pack_install_once.py"
       - "tests/test_pack_full_reset.py"
       - "tests/test_pack_update_policy.py"

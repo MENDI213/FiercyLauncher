@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from packaging.version import Version, InvalidVersion
 
-path = Path(__file__).resolve().with_name("version.py")
+path = Path(__file__).resolve().parent / "config" / "version.py"
 if len(sys.argv) != 2:
     raise SystemExit("Использование: py set_version.py 3.5.1")
 new_version = sys.argv[1].strip().lstrip("vV")

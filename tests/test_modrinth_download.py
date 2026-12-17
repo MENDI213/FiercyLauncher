@@ -7,9 +7,7 @@ from pathlib import Path
 import pytest
 import requests
 
-import mod_service
-
-
+import core.mod_service as mod_service
 def test_modrinth_timeout_closes_temp_handle_before_cleanup(tmp_path, monkeypatch):
     destination = tmp_path / "mods" / "example.jar"
     created_fds: list[int] = []

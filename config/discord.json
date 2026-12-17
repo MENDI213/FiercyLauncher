@@ -1,0 +1,25 @@
+{
+  "_comment": "Application ID публичный. Картинки загрузи в Developer Portal → Rich Presence → Art Assets под ключами из блока assets.",
+  "application_id": "1381429096399110144",
+  "assets": {
+    "large": "fiercy_logo",
+    "minecraft": "minecraft",
+    "fiercyzombi": "fiercyzombi",
+    "launcher": "launcher",
+    "play": "play",
+    "mods": "mods",
+    "city": "city",
+    "settings": "settings",
+    "updates": "updates"
+  },
+  "buttons": [
+    {
+      "label": "Скачать FiercyLauncher",
+      "url": "https://mendi213.github.io/FiercyLauncher/"
+    },
+    {
+      "label": "GitHub",
+      "url": "https://github.com/MENDI213/FiercyLauncher"
+    }
+  ]
+}

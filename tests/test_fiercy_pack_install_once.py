@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 pytest.importorskip("PyQt5")
-from fiercy_pack import FiercyPackSyncWorker
+from core.fiercy_pack import FiercyPackSyncWorker
 
 
 def _entry(path: str, data: bytes, revision: str = "a" * 40) -> dict:
@@ -252,7 +252,7 @@ def test_full_reset_reinstalls_pack_files_without_clearing_player_data_roots(tmp
 
 
 def test_full_reset_failure_rolls_back_original_pack_files(tmp_path):
-    from fiercy_pack_manifest import FiercyPackError
+    from core.fiercy_pack_manifest import FiercyPackError
 
     worker = _worker(tmp_path, existing_install=True)
     instance = worker.instance_dir

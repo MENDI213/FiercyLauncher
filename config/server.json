@@ -1,0 +1,7 @@
+{
+  "name": "FiercyCity",
+  "host": "FiercySISI.wellduck.org",
+  "port": 32321,
+  "enabled": true,
+  "closed_message": "Сервер временно закрыт для игроков."
+}

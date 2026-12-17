@@ -5,7 +5,7 @@ import hashlib
 import pytest
 from pathlib import Path
 
-from pack_update_policy import build_pack_update_plan, build_settings_reset_state
+from core.pack_update_policy import build_pack_update_plan, build_settings_reset_state
 
 
 def digest(value: bytes) -> str:
@@ -274,8 +274,8 @@ def test_removed_disabled_mod_is_removed_when_github_no_longer_has_it(tmp_path: 
 
 
 def test_launch_requires_a_fresh_manifest_and_rejects_cached_fallback():
-    from fiercy_pack_manifest import FiercyPackError
-    from pack_update_policy import require_fresh_manifest_for_launch
+    from core.fiercy_pack_manifest import FiercyPackError
+    from core.pack_update_policy import require_fresh_manifest_for_launch
 
     require_fresh_manifest_for_launch(False, "")
     with pytest.raises(FiercyPackError, match="Запуск FiercyZombi заблокирован"):
@@ -283,15 +283,15 @@ def test_launch_requires_a_fresh_manifest_and_rejects_cached_fallback():
 
 
 def test_fresh_manifest_launch_gate_explains_why_offline_cache_is_not_enough():
-    from fiercy_pack_manifest import FiercyPackError
-    from pack_update_policy import require_fresh_manifest_for_launch
+    from core.fiercy_pack_manifest import FiercyPackError
+    from core.pack_update_policy import require_fresh_manifest_for_launch
 
     with pytest.raises(FiercyPackError, match="GitHub временно недоступен"):
         require_fresh_manifest_for_launch(True, "GitHub временно недоступен")
 
 
 def test_legacy_migration_adopts_only_files_matching_previous_manifest(tmp_path: Path):
-    from pack_update_policy import build_legacy_ownership_registry
+    from core.pack_update_policy import build_legacy_ownership_registry
 
     old_mod = b"official-old"
     edited_mod = b"player-edited-official"
@@ -316,7 +316,7 @@ def test_legacy_migration_adopts_only_files_matching_previous_manifest(tmp_path:
 
 
 def test_legacy_migration_enables_official_update_removal_and_new_download(tmp_path: Path):
-    from pack_update_policy import build_legacy_ownership_registry
+    from core.pack_update_policy import build_legacy_ownership_registry
 
     old_mod = b"old-official-version"
     changed_mod = b"new-official-version"
@@ -340,7 +340,7 @@ def test_legacy_migration_enables_official_update_removal_and_new_download(tmp_p
 
 
 def test_legacy_migration_recognises_disabled_official_mod_without_reenabling_it(tmp_path: Path):
-    from pack_update_policy import build_legacy_ownership_registry
+    from core.pack_update_policy import build_legacy_ownership_registry
 
     old_mod = b"official-disabled-mod"
     write(tmp_path, "mods/disabled.jar.disabled", old_mod)

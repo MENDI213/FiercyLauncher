@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from tls_bootstrap import configure_tls_bundle, resolve_ca_bundle
+from services.tls_bootstrap import configure_tls_bundle, resolve_ca_bundle
 from release_packaging import is_certifi_ca_bundle, should_exclude_pem
 
 

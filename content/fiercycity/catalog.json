@@ -1,0 +1,38 @@
+{
+  "schema": 2,
+  "catalog_version": 2,
+  "builds": [
+    {
+      "id": "fiercyzombi",
+      "name": "FiercyZombi",
+      "description": "Зомби-выживание с TACZ. Отдельная игровая папка, управляемые файлы и обновления сборки.",
+      "minecraft": "Minecraft 1.21.1",
+      "loader": "NeoForge 21.1.268",
+      "manifest": {
+        "provider": "github_raw",
+        "url": "https://raw.githubusercontent.com/MENDI213/FiercyZombi/main/fiercy-manifest.json"
+      },
+      "capabilities": {
+        "mods": true,
+        "resourcepacks": true,
+        "servers": true,
+        "configs": true,
+        "updates": true,
+        "remove": true
+      },
+      "category": "survival",
+      "status": "available",
+      "operations": [
+        "install",
+        "update",
+        "verify",
+        "remove",
+        "manage_mods",
+        "manage_resourcepacks",
+        "manage_servers",
+        "manage_configs"
+      ],
+      "metadata_version": 1
+    }
+  ]
+}

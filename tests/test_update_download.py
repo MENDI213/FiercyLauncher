@@ -4,9 +4,7 @@ import hashlib
 import re
 from pathlib import Path
 
-import update_download
-
-
+import services.update_download as update_download
 class FakeResponse:
     def __init__(self, payload: bytes, status_code: int, headers: dict[str, str], url: str):
         self.payload = payload

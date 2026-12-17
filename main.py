@@ -7,7 +7,7 @@ import sys
 import threading
 from pathlib import Path
 
-from tls_bootstrap import configure_tls_bundle
+from services.tls_bootstrap import configure_tls_bundle
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QPropertyAnimation, QEasingCurve, QTimer, QSettings
 from PyQt5.QtGui import QColor, QFont, QIcon
@@ -16,12 +16,12 @@ from PyQt5.QtWidgets import (
     QProgressBar, QPushButton, QFrame, QGraphicsOpacityEffect, QSizeGrip,
 )
 
-from logging_setup import configure_logging, user_data_dir
-from appearance_manager import AppearanceManager
-from ui_controls import CompactPopupProxyStyle
-from version import LAUNCHER_NAME, LAUNCHER_VERSION
-from github_service import check_latest_release
-from update_download import DownloadCancelled, download_verified_asset
+from utils.logging_setup import configure_logging, user_data_dir
+from config.appearance import AppearanceManager
+from ui.controls import CompactPopupProxyStyle
+from config.version import LAUNCHER_NAME, LAUNCHER_VERSION
+from services.github_service import check_latest_release
+from services.update_download import DownloadCancelled, download_verified_asset
 
 log = logging.getLogger("fiercy.startup")
 
@@ -78,7 +78,7 @@ class BootstrapWorker(QThread):
         """Return True when updater helper has taken over and this process must exit."""
         self.progress.emit(38, "Проверка новой версии FiercyLauncher…")
         try:
-            release = check_latest_release(timeout=(4, 8))
+            release = check_latest_release(timeout=(8, 20))
             self.release_result = release
         except Exception as exc:
             self.release_error = str(exc)
@@ -160,14 +160,14 @@ class BootstrapWorker(QThread):
             root = Path(__file__).resolve().parent
             if not getattr(sys, "frozen", False):
                 required = [
-                    root / "launcher_window.py", root / "minecraft_service.py",
-                    root / "auth_manager.py", root / "appearance_manager.py",
-                    root / "toast_notifications.py", root / "path_utils.py",
-                    root / "github_service.py",
-                    root / "fiercy_pack.py", root / "fiercy_pack_manifest.py",
-                    root / "pack_update_policy.py", root / "pack_full_reset.py",
-                    root / "update_download.py", root / "update_helper.py",
-                    root / "assets" / "themes" / "dark.qss",
+                    root / "ui" / "main_window.py", root / "core" / "minecraft_service.py",
+                    root / "core" / "auth_manager.py", root / "config" / "appearance.py",
+                    root / "widgets" / "toast.py", root / "utils" / "path_utils.py",
+                    root / "services" / "github_service.py", root / "services" / "discord_rpc.py",
+                    root / "core" / "fiercy_pack.py", root / "core" / "fiercy_pack_manifest.py",
+                    root / "core" / "pack_update_policy.py", root / "core" / "pack_full_reset.py",
+                    root / "services" / "update_download.py", root / "update_helper.py",
+                    root / "styles" / "qss.py",
                 ]
             else:
                 required = [root / "assets" / "themes" / "dark.qss"]
@@ -414,7 +414,7 @@ class Application:
 
     def show_main(self):
         # Import the large GUI only after bootstrap and update checks have finished.
-        from launcher_window import LauncherWindow
+        from ui.main_window import LauncherWindow
 
         self.window = LauncherWindow()
         self.window.setWindowOpacity(0.0)

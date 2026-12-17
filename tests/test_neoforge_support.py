@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from neoforge_support import (
+from core.neoforge_support import (
     ensure_launcher_profiles,
     filter_stable_neoforge_versions,
     find_installed_neoforge_version,
@@ -233,3 +233,8 @@ def test_untrusted_or_insecure_neoforge_redirect_hosts_are_rejected():
     assert not is_trusted_neoforge_download_url("https://bmclapi22.sakura.sld.tw:8443/file.jar")
     assert not is_trusted_neoforge_download_url("https://user@mirrors.ustc.edu.cn/file.jar")
     assert not is_trusted_neoforge_download_url("https://mirrors.ustc.edu.cn:bad/file.jar")
+
+
+def test_trusts_exact_qlu_bmclapi_mirror_host():
+    assert is_trusted_neoforge_download_url("https://mirrors.qlu.edu.cn/bmclapi/net/neoforged/neoform.zip")
+    assert not is_trusted_neoforge_download_url("https://untrusted.mirrors.qlu.edu.cn/bmclapi/file.jar")

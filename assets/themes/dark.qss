@@ -49,8 +49,10 @@ QLabel#StatusText { color: #8da0be; font-size: 9pt; }
 QLabel#SmallNote { color: #7d8ba4; font-size: 8pt; }
 QFrame#Divider { background: #253149; max-height: 1px; }
 QFrame#TitleBar, QFrame#Sidebar { border: none; }
-QPushButton { outline: none; }
-QPushButton:focus { border-color: #9b87f3; }
+QPushButton { outline: 0; }
+QPushButton:focus { outline: 0; border-color: #35445e; }
+QPushButton#PrimaryButton:focus { border-color: #927cff; }
+QPushButton#DangerButton:focus { border-color: #663341; }
 QToolTip { color: #f4f6ff; background: #1a2435; border: 1px solid #596985; padding: 5px; }
 
 QLabel#SkinAvatar { background: #202b40; border: 1px solid #3c4a63; border-radius: 15px; color: #c6b8ff; font-size: 30pt; font-weight: 900; }

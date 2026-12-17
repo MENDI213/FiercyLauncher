@@ -1,3 +1,4 @@
+import os
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_submodules, collect_data_files
 
@@ -13,19 +14,26 @@ hidden = [
     "minecraft_launcher_lib.mod_loader", "minecraft_launcher_lib.microsoft_account",
     "keyring", "requests", "packaging.version", "psutil",
     "keyring.backends.Windows", "keyring.backends.SecretService",
-    "ui_controls", "profile_dialog", "mod_service", "modpack_service", "instance_import", "storage_worker", "version_metadata",
-    "activity_drawer", "download_control", "file_utils",
-    "fiercy_pack", "fiercy_pack_manifest", "pack_update_policy", "pack_full_reset",
-    "certifi", "certifi.core", "tls_bootstrap",
+    "PyQt5.QtSvg", "pypresence", "psutil",
+    "certifi", "certifi.core",
 ]
+for _pkg in ("core", "services", "utils", "config", "ui", "widgets", "animations", "styles"):
+    hidden += collect_submodules(_pkg)
 hidden += collect_submodules("minecraft_launcher_lib")
 hidden += collect_submodules("keyring")
 hidden += certifi_hidden
 data_files = [
     ("assets", "assets"),
+    ("content", "content"),
+    ("config/discord.json", "config"), ("config/server.json", "config"),
+    ("config/release_public_key.txt", "config"),
     *collect_data_files("minecraft_launcher_lib"),
     *certifi_data,
 ]
+
+# Ключ CurseForge попадает в сборку только если CI записал config/secrets.local.json из секрета.
+if os.path.exists("config/secrets.local.json"):
+    data_files.append(("config/secrets.local.json", "config"))
 
 a = Analysis(
     ["main.py"], pathex=["."], binaries=[], datas=data_files,
@@ -40,6 +48,7 @@ exe = EXE(
     console=False, disable_windowed_traceback=False, argv_emulation=False,
     target_arch=None, codesign_identity=None, entitlements_file=None,
     icon="assets/icon.ico",
+    version="build/version_info.txt" if os.path.exists("build/version_info.txt") else None,
 )
 coll = COLLECT(
     exe, a.binaries, a.datas, strip=False, upx=False,

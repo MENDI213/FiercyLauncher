@@ -7,3 +7,5 @@ psutil>=6.1
 keyring>=25.5
 PyInstaller>=6.11
 certifi>=2025.1.31,<2027
+
+pypresence>=4.3,<5

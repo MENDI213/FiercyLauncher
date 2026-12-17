@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "provider": "github",
+  "releases_api": "https://api.github.com/repos/MENDI213/FiercyLauncher/releases?per_page=20",
+  "launcher_content": "https://raw.githubusercontent.com/MENDI213/FiercyLauncher/main/content/launcher.json",
+  "versions": "https://raw.githubusercontent.com/MENDI213/FiercyLauncher/main/content/versions.json",
+  "fiercycity_catalog": "https://raw.githubusercontent.com/MENDI213/FiercyLauncher/main/content/fiercycity/catalog.json",
+  "fiercyzombi_manifest": "https://raw.githubusercontent.com/MENDI213/FiercyZombi/main/fiercy-manifest.json",
+  "fiercyzombi_files_base": "https://raw.githubusercontent.com/MENDI213/FiercyZombi/",
+  "fiercyzombi_repository": "https://github.com/MENDI213/FiercyZombi",
+  "allowed_hosts": [
+    "api.github.com",
+    "raw.githubusercontent.com",
+    "github.com",
+    "objects.githubusercontent.com"
+  ],
+  "latest_release_api": "https://api.github.com/repos/MENDI213/FiercyLauncher/releases/latest",
+  "fiercyzombi_manifest_history_api": "https://api.github.com/repos/MENDI213/FiercyZombi/commits"
+}

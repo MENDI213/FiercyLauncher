@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from profile_manager import ProfileError, ProfileManager
+from core.profile_manager import ProfileError, ProfileManager
 
 
 class ProfileManagerTests(unittest.TestCase):

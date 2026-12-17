@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from file_utils import close_file_descriptor, safe_unlink
+from utils.file_utils import close_file_descriptor, safe_unlink
 
 
 def test_safe_unlink_retries_transient_permission_error(tmp_path, monkeypatch):

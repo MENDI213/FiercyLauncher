@@ -6,4 +6,5 @@ exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="FiercyUpdater",
           debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
           console=False, disable_windowed_traceback=False, argv_emulation=False,
           target_arch=None, codesign_identity=None, entitlements_file=None,
-          icon="assets/icon.ico")
+          icon="assets/icon.ico",
+          version="build/version_info.txt" if __import__("os").path.exists("build/version_info.txt") else None)

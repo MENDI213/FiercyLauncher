@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from pack_full_reset import (
+from core.pack_full_reset import (
     clear_full_reset_content,
     restore_full_reset_backup,
     snapshot_full_reset,

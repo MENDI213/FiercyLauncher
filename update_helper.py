@@ -12,7 +12,7 @@ import zipfile
 import hashlib
 import re
 from pathlib import Path
-from secure_archive import safe_extract_zip, validate_zip
+from core.secure_archive import safe_extract_zip, validate_zip
 
 PRESERVE = {".venv", ".git", "__pycache__", "logs", "instances", "saves", "mods", "config", "resourcepacks", "shaderpacks"}
 

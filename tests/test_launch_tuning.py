@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from launch_tuning import (
+from core.launch_tuning import (
     mark_version_verified,
     merge_jvm_arguments,
     prefer_gui_java,
@@ -57,12 +57,11 @@ def test_version_verification_cache_avoids_repeated_online_repair(tmp_path):
     _write_version(tmp_path, "1.21.1")
     _write_client_jar(tmp_path, "1.21.1")
 
-    # Legacy profiles without an explicit verification marker launch from local files;
-    # the dedicated Verify button still performs a full repair scan.
+    # Complete local installations never trigger a network repair scan on Play.
     assert not should_verify_before_launch(tmp_path, "neoforge-21.1.228", now=1000)
     mark_version_verified(tmp_path, ["neoforge-21.1.228"], now=1000)
     assert not should_verify_before_launch(tmp_path, "neoforge-21.1.228", now=1100)
-    assert should_verify_before_launch(
+    assert not should_verify_before_launch(
         tmp_path, "neoforge-21.1.228", max_age_seconds=60, now=1200
     )
 

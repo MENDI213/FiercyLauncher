@@ -5,8 +5,8 @@ import time
 
 import pytest
 
-from download_control import DownloadRateLimiter, DownloadTaskControl
-from update_download import DownloadCancelled
+from core.download_control import DownloadRateLimiter, DownloadTaskControl
+from services.update_download import DownloadCancelled
 
 
 def test_checkpoint_waits_while_paused_and_resumes():
