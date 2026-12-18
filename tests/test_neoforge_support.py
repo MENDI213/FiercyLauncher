@@ -238,3 +238,35 @@ def test_untrusted_or_insecure_neoforge_redirect_hosts_are_rejected():
 def test_trusts_exact_qlu_bmclapi_mirror_host():
     assert is_trusted_neoforge_download_url("https://mirrors.qlu.edu.cn/bmclapi/net/neoforged/neoform.zip")
     assert not is_trusted_neoforge_download_url("https://untrusted.mirrors.qlu.edu.cn/bmclapi/file.jar")
+
+
+def test_trusts_exact_cernet_bmclapi_redirect_host():
+    assert is_trusted_neoforge_download_url("https://mirrors.cernet.edu.cn/bmclapi/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar")
+    assert not is_trusted_neoforge_download_url("https://untrusted.mirrors.cernet.edu.cn/bmclapi/file.jar")
+
+
+def test_trusts_exact_nyist_bmclapi_redirect_host():
+    assert is_trusted_neoforge_download_url("https://mirror.nyist.edu.cn/bmclapi/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-installer.jar")
+    assert not is_trusted_neoforge_download_url("https://fake.mirror.nyist.edu.cn/bmclapi/file.jar")
+
+
+@pytest.mark.parametrize("host", [
+    "bmclapi3.mcsw.io",
+    "bmclapi6.mcsw.io",
+    "3.bmclapi.tianpao.mini1.vip",
+    "mirrors.cernet.edu.cn",
+    "mirror.nyist.edu.cn",
+])
+def test_trusts_current_bmclapi_edge_hosts(host):
+    assert is_trusted_neoforge_download_url(f"https://{host}/maven/example.jar")
+
+
+@pytest.mark.parametrize("host", [
+    "bmclapi3.mcsw.io.attacker.example",
+    "bmclapi3-mcsw.io",
+    "evilbmclapi3.mcsw.io",
+    "mcsw.io",
+    "3.bmclapi.tianpao.mini1.vip.attacker.example",
+])
+def test_rejects_bmclapi_edge_lookalikes(host):
+    assert not is_trusted_neoforge_download_url(f"https://{host}/maven/example.jar")

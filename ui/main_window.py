@@ -143,6 +143,13 @@ class LauncherWindow(PageHelpersMixin, PresenceMixin, GameMixin, ProfilesMixin, 
         self._launch_button_in_use = None
         self._game_process_pid = 0
         self._game_process_create_time = None
+        self._game_process_handle = None
+        self._game_console_log_path = None
+        self._game_diagnostic_instance_dir = None
+        self._game_process_started_at = 0.0
+        self._game_launch_started_at = 0.0
+        self._game_diagnostic_pending_pid = 0
+        self._last_minecraft_diagnostic = {}
         self._minecraft_running_pids = set()
         self._minecraft_running = False
         self._fiercyzombi_verify_active = False

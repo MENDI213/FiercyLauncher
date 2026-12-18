@@ -10,6 +10,7 @@ from config import api_keys
 from core.release_signature import verify
 from core.repository import curseforge as cf
 from core.repository import fiercy_site as fy
+from core.repository import ftb
 from core.repository.registry import SOURCES, source_of, strip_prefix
 from core.server_status import _varint, ping
 from utils.safe_links import is_safe_external_url
@@ -86,8 +87,8 @@ def test_file_hash_parsing():
 
 
 def test_source_registry_prefixes():
-    assert source_of("cf-12") == "curseforge" and source_of("fy-pack") == "fiercy" and source_of("AABBCCDD") == "modrinth"
-    assert strip_prefix("cf-12") == "12" and set(SOURCES) == {"modrinth", "curseforge", "fiercy"}
+    assert source_of("cf-12") == "curseforge" and source_of("fy-pack") == "fiercy" and source_of("ftb-12") == "ftb" and source_of("AABBCCDD") == "modrinth"
+    assert strip_prefix("cf-12") == "12" and strip_prefix("ftb-12") == "12" and set(SOURCES) == {"modrinth", "curseforge", "fiercy", "ftb"}
 
 
 def test_fiercy_manifest_paths_cannot_escape():
@@ -190,3 +191,38 @@ def test_release_packaging_keeps_new_packages_but_not_secrets():
     assert "api_keys.py" in names
     source = (package_release.ROOT / "package_release.py").read_text(encoding="utf-8")
     assert "secrets.local.json" in source and "server.local.json" in source
+
+
+def test_ftb_public_search_and_pack_normalization():
+    session = FakeSession({
+        "/search/12": FakeResponse({"packs": [12, "13", {"id": 14}, "bad"], "total": 4}),
+        "/12": FakeResponse({"id": 12, "name": "FTB Test", "description": "A test pack", "type": "Modpack",
+                             "versions": [{"id": 100, "name": "1.0.0"}]}),
+    })
+    client = ftb.FTBClient(session=session)
+    ids, total = client.search_ids("test", 12)
+    assert ids == [12, 13, 14] and total == 4
+    project = ftb.normalize_pack(client.pack(12))
+    assert project["project_id"] == "ftb-12"
+    assert project["source"] == "ftb" and project["project_type"] == "modpack"
+    assert project["title"] == "FTB Test"
+
+
+def test_ftb_target_mapping_supports_neoforge():
+    targets = ftb.parse_targets([
+        {"type": "game", "name": "minecraft", "version": "1.21.1"},
+        {"type": "modloader", "name": "neoforge", "version": "21.1.268"},
+        {"type": "runtime", "name": "java", "version": "21"},
+    ])
+    assert targets == {"minecraft_version": "1.21.1", "loader": "neoforge",
+                       "loader_version": "21.1.268", "java_version": "21"}
+
+
+def test_ftb_search_requires_four_characters():
+    with pytest.raises(ftb.FTBError, match="минимум 4 символа"):
+        ftb.FTBClient().search_ids("abc")
+
+
+def test_ftb_normalization_tolerates_non_numeric_download_counter():
+    normalized = ftb.normalize_pack({"id": 88, "name": "Test Pack", "downloads": "unknown"})
+    assert normalized["downloads"] == 0

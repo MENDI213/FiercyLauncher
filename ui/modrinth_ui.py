@@ -68,7 +68,7 @@ class ModrinthProjectCard(QFrame):
 
     TYPE_META = {"mod": ("МОД", "mod"), "modpack": ("СБОРКА", "modpack"),
                  "resourcepack": ("РЕСУРСПАК", "resourcepack"), "shader": ("ШЕЙДЕР", "shader")}
-    SOURCE_LABEL = {"modrinth": "Modrinth", "curseforge": "CurseForge", "fiercy": "Fiercy"}
+    SOURCE_LABEL = {"modrinth": "Modrinth", "curseforge": "CurseForge", "fiercy": "Fiercy", "ftb": "Feed The Beast"}
     CARD_H = 196
 
     def __init__(self, project: dict, parent=None):

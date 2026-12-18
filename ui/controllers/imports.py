@@ -50,8 +50,10 @@ class ImportsMixin:
                 while name.casefold() in names:
                     name = f"{base_name[:38]} ({suffix})"
                     suffix += 1
+                provider_label = {"modrinth": "Modrinth", "curseforge": "CurseForge", "ftb": "Feed The Beast"}.get(
+                    str(metadata.get("format", "modrinth")), str(metadata.get("format", "modrinth")).title())
                 created = self.profile_manager.create(
-                    name, description=f"Сборка Modrinth: {metadata.get('name', name)}", kind="modpack",
+                    name, description=f"Сборка {provider_label}: {metadata.get('name', name)}", kind="modpack",
                     minecraft_version=metadata["minecraft_version"], loader=metadata.get("loader", "vanilla"),
                     loader_version=metadata.get("loader_version", ""), storage_root="shared",
                     modpack_source=metadata.get("format", "modrinth"), modpack_name=metadata.get("name", name),
@@ -64,11 +66,11 @@ class ImportsMixin:
             if project_id:
                 instance_meta = self.profile_manager.instance_dir(profile_id) / ".fiercy"
                 instance_meta.mkdir(parents=True, exist_ok=True)
-                marker = instance_meta / "modrinth-modpack.json"
+                marker = instance_meta / "modpack-provider.json"
                 temp_marker = marker.with_suffix(".tmp")
                 temp_marker.write_text(json.dumps({
-                    "schema": 1, "project_id": project_id,
-                    "name": str(metadata.get("name") or archive.stem),
+                    "schema": 1, "source": str(metadata.get("format", "modrinth")),
+                    "project_id": project_id, "name": str(metadata.get("name") or archive.stem),
                     "installed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 }, ensure_ascii=False, indent=2), encoding="utf-8")
                 os.replace(temp_marker, marker)

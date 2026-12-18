@@ -2,7 +2,7 @@
   "schema": 1,
   "launcher": {
     "name": "FiercyLauncher",
-    "latest_version": "1.0.2.5",
+    "latest_version": "1.0.2.13",
     "minimum_version": "1.0.0.8",
     "maintenance_mode": false,
     "announcement": "FiercyLauncher 1.0.2.4: обновлённые настройки, защита от повторного запуска Minecraft и проверка файлов FiercyZombi.",

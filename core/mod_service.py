@@ -27,9 +27,9 @@ CURSEFORGE_API = "https://api.curseforge.com/v1"
 
 
 def _safe_modrinth_get(url: str, **kwargs):
-    """Follow downloads only to known Modrinth/CurseForge HTTPS hosts."""
+    """Follow downloads only to known Modrinth, CurseForge and FTB HTTPS hosts."""
     allowed = ("cdn.modrinth.com", "modrinth.com", "forgecdn.net",
-               "curseforge.com")
+               "curseforge.com", "feed-the-beast.com")
     current = str(url)
     for _ in range(6):
         parsed = urlsplit(current)
@@ -120,7 +120,7 @@ def _download_verified(url: str, destination: Path, hashes: dict | None = None,
     parsed = urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise ValueError("Мод должен загружаться по защищённой HTTPS-ссылке.")
-    allowed = ("cdn.modrinth.com", "forgecdn.net", "curseforge.com")
+    allowed = ("cdn.modrinth.com", "forgecdn.net", "curseforge.com", "feed-the-beast.com")
     if not any(parsed.hostname == host or parsed.hostname.endswith("." + host) for host in allowed):
         raise ValueError(f"Неизвестный домен загрузки мода: {parsed.hostname}")
 
@@ -159,7 +159,7 @@ def _download_verified(url: str, destination: Path, hashes: dict | None = None,
                 if final.scheme != "https" or not any(
                     final_host == domain or final_host.endswith("." + domain)
                     for domain in ("cdn.modrinth.com", "modrinth.com", "forgecdn.net",
-                                   "curseforge.com")
+                                   "curseforge.com", "feed-the-beast.com")
                 ):
                     raise ValueError("Файл перенаправлен на недоверенный домен.")
                 total = int(response.headers.get("Content-Length", "0") or 0)
@@ -380,7 +380,8 @@ class ModrinthImageWorker(QThread):
     @staticmethod
     def _allowed_host(host: str) -> bool:
         host = (host or "").lower().rstrip(".")
-        return host in {"modrinth.com", "forgecdn.net"} or host.endswith((".modrinth.com", ".forgecdn.net", ".curseforge.com"))
+        return (host in {"modrinth.com", "forgecdn.net", "feed-the-beast.com"}
+                or host.endswith((".modrinth.com", ".forgecdn.net", ".curseforge.com", ".feed-the-beast.com")))
 
     def run(self):
         try:

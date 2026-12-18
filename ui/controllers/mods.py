@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from core.repository.curseforge import CurseForgeDetailsWorker, CurseForgeInstallWorker, CurseForgeSearchWorker
 from core.repository.fiercy_site import SiteDetailsWorker, SiteInstallWorker, SiteSearchWorker
+from core.repository.ftb import FTBDetailsWorker, FTBInstallWorker, FTBSearchWorker
 from core.repository.registry import SOURCES, source_of
 
 import json
@@ -260,14 +261,16 @@ class ModsMixin:
                 states[project_id] = (state, "Скачивание" if state == "downloading" else "В очереди")
         try:
             instance = self.profile_manager.instance_dir(str(profile["id"])).resolve()
-            modpack_marker = instance / ".fiercy" / "modrinth-modpack.json"
-            if modpack_marker.is_file():
-                try:
-                    marker_data = json.loads(modpack_marker.read_text(encoding="utf-8"))
-                    if isinstance(marker_data, dict) and marker_data.get("project_id") and profile.get("installed_version_id"):
-                        installed.add(str(marker_data["project_id"]))
-                except (OSError, ValueError, UnicodeError):
-                    log.warning("Не удалось прочитать запись Modrinth-сборки: %s", modpack_marker)
+            markers = (instance / ".fiercy" / "modpack-provider.json",
+                       instance / ".fiercy" / "modrinth-modpack.json")
+            for modpack_marker in markers:
+                if modpack_marker.is_file():
+                    try:
+                        marker_data = json.loads(modpack_marker.read_text(encoding="utf-8"))
+                        if isinstance(marker_data, dict) and marker_data.get("project_id") and profile.get("installed_version_id"):
+                            installed.add(str(marker_data["project_id"]))
+                    except (OSError, ValueError, UnicodeError):
+                        log.warning("Не удалось прочитать запись сборки каталога: %s", modpack_marker)
             metadata_path = instance / ".fiercy" / "modrinth-installed.json"
             if metadata_path.is_file():
                 metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -337,7 +340,7 @@ class ModsMixin:
         )
 
     def _catalog_source_changed(self, index: int) -> None:
-        self.catalog_source = ("modrinth", "curseforge", "fiercy")[max(0, min(2, int(index)))]
+        self.catalog_source = ("modrinth", "curseforge", "fiercy", "ftb")[max(0, min(3, int(index)))]
         self.settings.setValue("catalog/source", self.catalog_source)
         self._mod_search_filter_key = None
         self.search_mods()
@@ -356,9 +359,13 @@ class ModsMixin:
         if self.profile_workspace.currentIndex() != 0:
             return
         source = self._catalog_source()
-        if source in {"curseforge", "fiercy"}:
-            self.mod_catalog_widget.show_development_notice("CurseForge" if source == "curseforge" else "Fiercy")
-            self.mod_status_label.setText("Источник каталога пока находится в разработке.")
+        if source == "fiercy":
+            self.mod_catalog_widget.show_development_notice("Fiercy")
+            self.mod_status_label.setText("Собственный каталог Fiercy находится в разработке.")
+            return
+        if source == "ftb" and str(self.mod_content_type_combo.currentData() or "modpack") != "modpack":
+            self.mod_catalog_widget.clear("FTB содержит готовые сборки. Выбери тип «Сборки», чтобы просматривать каталог Feed The Beast.")
+            self.mod_status_label.setText("Источник FTB предназначен для готовых сборок Minecraft.")
             return
         project_type = str(self.mod_content_type_combo.currentData() or "modpack")
         if not self._has_catalog_target_profile() and project_type != "modpack":
@@ -402,10 +409,13 @@ class ModsMixin:
             compatibility_label += f" · совместимость загрузчика проверяется в версиях проекта ({loader})"
         self.mod_status_label.setText(f"{project_type.capitalize()} · {compatibility_label}")
         search_cls = {"modrinth": ModrinthSearchWorker, "curseforge": CurseForgeSearchWorker,
-                      "fiercy": SiteSearchWorker}[source]
-        worker = search_cls(
-            query, game_version, loader, project_type, sort, offset=offset, limit=24, parent=self,
-        ) if source != "fiercy" else SiteSearchWorker(query, project_type, offset, 24, self)
+                      "fiercy": SiteSearchWorker, "ftb": FTBSearchWorker}[source]
+        if source == "fiercy":
+            worker = SiteSearchWorker(query, project_type, offset, 24, self)
+        else:
+            worker = search_cls(
+                query, game_version, loader, project_type, sort, offset=offset, limit=24, parent=self,
+            )
         worker.loaded.connect(
             lambda payload, append=load_more, key=filter_key: self._mod_search_loaded(payload, append, key)
         )
@@ -500,7 +510,8 @@ class ModsMixin:
         if hasattr(self, "mod_catalog_widget"):
             self.mod_catalog_widget.set_loading(False, message)
         self.mod_status_label.setText(message)
-        self._notify("Операция Modrinth не выполнена", message, "error", 7500)
+        source_label = {"modrinth": "Modrinth", "curseforge": "CurseForge", "fiercy": "Fiercy", "ftb": "FTB"}.get(self._catalog_source(), "Каталог")
+        self._notify(f"Операция {source_label} не выполнена", message, "error", 7500)
 
     def open_modrinth_project_details(self, project: dict):
         try:
@@ -527,6 +538,8 @@ class ModsMixin:
                 worker = CurseForgeDetailsWorker(project_id, game_version, loader, project_type, self)
             elif src == "fiercy":
                 worker = SiteDetailsWorker(project_id, project_type, self)
+            elif src == "ftb":
+                worker = FTBDetailsWorker(project_id, game_version, loader, project_type, self)
             else:
                 worker = ModrinthProjectDetailsWorker(project_id, game_version, loader, project_type, self)
             worker.loaded.connect(self._mod_details_loaded)
@@ -615,7 +628,7 @@ class ModsMixin:
         project_type = str(project.get("project_type", "mod")).lower()
         project_id = str(project.get("project_id", "")).strip()
         if not project_id:
-            self._notify("Modrinth не вернул ID проекта", "Не удалось определить проект для установки.", "error")
+            self._notify("Каталог не вернул ID проекта", "Не удалось определить проект для установки.", "error")
             return
         profile = self._catalog_target_profile()
         profile_id = str(profile.get("id", ""))
@@ -684,7 +697,8 @@ class ModsMixin:
             task = self._mod_install_tasks.get(task_id)
             if not task:
                 continue
-            install_cls = {"curseforge": CurseForgeInstallWorker, "fiercy": SiteInstallWorker}.get(
+            install_cls = {"curseforge": CurseForgeInstallWorker, "fiercy": SiteInstallWorker,
+                           "ftb": FTBInstallWorker}.get(
                 source_of(task["project_id"], str(task["project"].get("source", ""))), ModrinthInstallWorker)
             worker = install_cls(
                 task["project_id"], task["game_version"], task["loader"], task["instance_dir"],
@@ -826,11 +840,13 @@ class ModsMixin:
                 self.mod_catalog_widget.set_project_state(task["project_id"], "failed", "Не удалось скачать")
             message = f"Не удалось установить «{task['project_name']}»: {task['error']}"
             self.mod_status_label.setText(message)
-            self._notify("Не удалось установить мод", message, "error", 7500)
+            source_label = {"modrinth": "Modrinth", "curseforge": "CurseForge", "fiercy": "Fiercy", "ftb": "FTB"}.get(
+                source_of(task.get("project_id", ""), str((task.get("project") or {}).get("source", ""))), "Каталог")
+            self._notify(f"Не удалось установить из {source_label}", message, "error", 7500)
         else:
             paths = list(task.get("paths") or [])
             if not paths:
-                self._update_download_task(task_id, state="failed", details="Modrinth не вернул файлы.", speed_label="")
+                self._update_download_task(task_id, state="failed", details="Источник не вернул файлы для установки.", speed_label="")
                 self.mod_catalog_widget.set_project_state(task["project_id"], "failed", "Нет файлов")
             elif task["project_type"] == "modpack":
                 self.mod_catalog_widget.set_project_state(task["project_id"], "downloading", "Установка сборки")

@@ -22,7 +22,7 @@ import time
 import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from urllib.parse import urlsplit, urljoin
+from urllib.parse import urlsplit, urljoin, urlunsplit
 
 import requests
 from typing import Any
@@ -56,6 +56,10 @@ _LOADER_VERSION_CACHE_TTL = 600.0
 def _safe_neoforge_get(url: str, **kwargs):
     """GET a NeoForge artifact while validating every HTTPS redirect before following it."""
     current = str(url or "")
+    approved_http_mirrors = {
+        "mirrors.ustc.edu.cn", "mirrors.qlu.edu.cn", "mirrors.cernet.edu.cn",
+        "mirror.nyist.edu.cn", "bmclapi.lunar.cc",
+    }
     for _ in range(6):
         if not is_trusted_neoforge_download_url(current):
             host = (urlsplit(current).hostname or "неизвестный адрес")
@@ -68,6 +72,13 @@ def _safe_neoforge_get(url: str, **kwargs):
         if not location:
             raise RuntimeError("Сервер NeoForge вернул перенаправление без адреса.")
         current = urljoin(current, location)
+        # Upgrade HTTP redirects only for exact, pre-approved mirrors.
+        redirected = urlsplit(current)
+        host = (redirected.hostname or "").lower().rstrip(".")
+        if redirected.scheme.lower() == "http" and host in approved_http_mirrors:
+            if redirected.port not in (None, 80):
+                raise RuntimeError("Зеркало NeoForge использует нестандартный HTTP-порт.")
+            current = urlunsplit(("https", host, redirected.path, redirected.query, redirected.fragment))
         if not is_trusted_neoforge_download_url(current):
             host = (urlsplit(current).hostname or "неизвестный адрес")
             raise RuntimeError(f"NeoForge перенаправил на недоверенный адрес: {host}")
@@ -172,110 +183,92 @@ def _callback(worker: QThread, rate_limiter=None):
 def _download_neoforge_file(url: str | list[str] | tuple[str, ...], destination: Path, progress=None,
                             cancel_event: threading.Event | None = None,
                             download_control=None, rate_limiter=None) -> Path:
-    """Download a NeoForge installer from BMCLAPI first, then the official Maven.
-
-    Every attempt uses a unique temporary file. Cleanup is best-effort on Windows:
-    a transient antivirus/indexer lock must never mask the original network error.
-    """
+    """Download NeoForge with one sequential attempt counter across all mirrors."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     urls = [url] if isinstance(url, str) else [str(item) for item in url if item]
     if not urls:
         raise RuntimeError("Не задан адрес установщика NeoForge.")
+    attempt_plan = list(urls[:4])
+    if len(attempt_plan) < 4:
+        direct_mirror = next((item for item in urls if "bmclapi2.bangbang93.com/maven/" in item.lower()), None)
+        retry_url = direct_mirror or urls[-1]
+        attempt_plan.extend([retry_url] * (4 - len(attempt_plan)))
     errors: list[str] = []
     headers = {"User-Agent": LAUNCHER_NAME, "Accept": "application/java-archive, */*"}
-    for source_url in urls:
+    for attempt_index, source_url in enumerate(attempt_plan, start=1):
         source_name = "BMCLAPI" if "bmclapi" in source_url.lower() else "официальный Maven NeoForged"
-        for attempt in range(2):
-            if download_control is not None:
-                download_control.checkpoint(0, rate_limiter)
-            elif cancel_event is not None and cancel_event.is_set():
-                raise DownloadCancelled("Загрузка NeoForge отменена.")
-
-            fd, temp_name = tempfile.mkstemp(
-                prefix=f".{destination.name}.fiercy-installer-", suffix=".part",
-                dir=str(destination.parent),
-            )
-            temporary = Path(temp_name)
-            try:
-                if progress:
-                    progress(f"Установщик NeoForge · источник {source_name} · попытка {attempt + 1}/2…")
-                request_timeout = (8, 45) if source_name == "BMCLAPI" else (10, 90)
-                with _safe_neoforge_get(
-                    source_url, stream=True, timeout=request_timeout, headers=headers,
-                ) as response:
-                    response.raise_for_status()
-                    final_url = str(response.url or source_url)
-                    final = urlsplit(final_url)
-                    final_host = (final.hostname or "").lower().rstrip(".")
-                    if not is_trusted_neoforge_download_url(final_url):
-                        raise RuntimeError(f"Источник установщика перенаправил на недоверенный адрес: {final_host}")
-                    content_type = str(response.headers.get("Content-Type", "")).lower()
-                    if "text/html" in content_type:
-                        raise RuntimeError("Вместо установщика сервер вернул HTML-страницу.")
-                    expected = int(response.headers.get("Content-Length", "0") or 0)
-                    if expected and expected > 256 * 1024 * 1024:
-                        raise RuntimeError("Размер установщика NeoForge неожиданно велик.")
-                    written = 0
-                    started = time.monotonic()
-                    last_report = started
-                    with os.fdopen(fd, "wb") as output:
-                        fd = -1
-                        for chunk in response.iter_content(256 * 1024):
-                            if download_control is not None:
-                                download_control.checkpoint(len(chunk) if chunk else 0, rate_limiter)
-                            elif cancel_event is not None and cancel_event.is_set():
-                                raise DownloadCancelled("Загрузка NeoForge отменена.")
-                            if not chunk:
-                                continue
-                            written += len(chunk)
-                            if written > 256 * 1024 * 1024:
-                                raise RuntimeError("Установщик NeoForge превысил лимит 256 МБ.")
-                            output.write(chunk)
-                            now = time.monotonic()
-                            if progress and (now - last_report >= 0.2 or (expected and written >= expected)):
-                                speed = written / max(now - started, 0.001) / 1048576
-                                amount = (f"{written / 1048576:.1f}/{expected / 1048576:.1f} МБ"
-                                          if expected else f"{written / 1048576:.1f} МБ")
-                                pct_label = f"{int(written * 100 / expected)}% · " if expected else ""
-                                attribution = " · источник BMCLAPI" if source_name == "BMCLAPI" else ""
-                                progress(f"NeoForge · {pct_label}{amount} · {speed:.2f} МБ/с{attribution}")
-                                last_report = now
-                    if expected and written != expected:
-                        raise RuntimeError(f"Установщик скачан не полностью: {written} из {expected} байт.")
-                    if written < 1024 or not zipfile.is_zipfile(temporary):
-                        raise RuntimeError("Скачанный установщик NeoForge повреждён или это не JAR-файл.")
-                os.replace(temporary, destination)
-                if progress:
-                    progress(f"Установщик NeoForge загружен · {source_name} · {written / 1048576:.1f} МБ")
-                return destination
-            except DownloadCancelled:
-                if fd >= 0:
-                    close_file_descriptor(fd)
+        if download_control is not None:
+            download_control.checkpoint(0, rate_limiter)
+        elif cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelled("Загрузка NeoForge отменена.")
+        fd, temp_name = tempfile.mkstemp(prefix=f".{destination.name}.fiercy-installer-", suffix=".part", dir=str(destination.parent))
+        temporary = Path(temp_name)
+        try:
+            if progress:
+                progress(f"Установщик NeoForge · источник {source_name} · попытка {attempt_index}/4…")
+            request_timeout = (8, 45) if source_name == "BMCLAPI" else (10, 90)
+            with _safe_neoforge_get(source_url, stream=True, timeout=request_timeout, headers=headers) as response:
+                response.raise_for_status()
+                final_url = str(response.url or source_url)
+                if not is_trusted_neoforge_download_url(final_url):
+                    final_host = (urlsplit(final_url).hostname or "").lower()
+                    raise RuntimeError(f"Источник установщика перенаправил на недоверенный адрес: {final_host}")
+                content_type = str(response.headers.get("Content-Type", "")).lower()
+                if "text/html" in content_type:
+                    raise RuntimeError("Вместо установщика сервер вернул HTML-страницу.")
+                expected = int(response.headers.get("Content-Length", "0") or 0)
+                if expected and expected > 256 * 1024 * 1024:
+                    raise RuntimeError("Размер установщика NeoForge неожиданно велик.")
+                written, started, last_report = 0, time.monotonic(), time.monotonic()
+                with os.fdopen(fd, "wb") as output:
                     fd = -1
-                safe_unlink(temporary, logger=log, description="временный установщик NeoForge")
-                raise
-            except (requests.RequestException, OSError, RuntimeError, ValueError) as exc:
-                errors.append(f"{source_name}: {exc}")
-                if fd >= 0:
-                    close_file_descriptor(fd)
-                    fd = -1
-                safe_unlink(temporary, logger=log, description="временный установщик NeoForge")
-                log.warning("NeoForge installer source %s attempt %s/2 failed: %s", source_name, attempt + 1, exc)
-                if attempt == 0:
-                    if cancel_event is not None and cancel_event.wait(1.5):
-                        raise DownloadCancelled("Загрузка NeoForge отменена пользователем.")
-                    elif cancel_event is None:
-                        time.sleep(1.5)
-            finally:
-                if fd >= 0:
-                    try:
-                        os.close(fd)
-                    except OSError:
-                        pass
-    raise RuntimeError(
-        "Не удалось скачать установщик NeoForge ни с зеркала BMCLAPI, ни с официального Maven.\n"
-        + "\n".join(errors[-6:])
-    )
+                    for chunk in response.iter_content(256 * 1024):
+                        if download_control is not None:
+                            download_control.checkpoint(len(chunk) if chunk else 0, rate_limiter)
+                        elif cancel_event is not None and cancel_event.is_set():
+                            raise DownloadCancelled("Загрузка NeoForge отменена.")
+                        if not chunk:
+                            continue
+                        written += len(chunk)
+                        if written > 256 * 1024 * 1024:
+                            raise RuntimeError("Установщик NeoForge превысил лимит 256 МБ.")
+                        output.write(chunk)
+                        now = time.monotonic()
+                        if progress and (now-last_report >= .2 or (expected and written >= expected)):
+                            speed = written / max(now-started, .001) / 1048576
+                            amount = f"{written/1048576:.1f}/{expected/1048576:.1f} МБ" if expected else f"{written/1048576:.1f} МБ"
+                            pct = f"{int(written*100/expected)}% · " if expected else ""
+                            progress(f"NeoForge · {pct}{amount} · {speed:.2f} МБ/с" + (" · источник BMCLAPI" if source_name == "BMCLAPI" else ""))
+                            last_report = now
+                if expected and written != expected:
+                    raise RuntimeError(f"Установщик скачан не полностью: {written} из {expected} байт.")
+                if written < 1024 or not zipfile.is_zipfile(temporary):
+                    raise RuntimeError("Скачанный установщик NeoForge повреждён или это не JAR-файл.")
+            os.replace(temporary, destination)
+            if progress:
+                progress(f"Установщик NeoForge загружен · {source_name} · {written/1048576:.1f} МБ")
+            return destination
+        except DownloadCancelled:
+            if fd >= 0:
+                close_file_descriptor(fd); fd = -1
+            safe_unlink(temporary, logger=log, description="временный установщик NeoForge")
+            raise
+        except (requests.RequestException, OSError, RuntimeError, ValueError) as exc:
+            errors.append(f"{source_name}: {exc}")
+            if fd >= 0:
+                close_file_descriptor(fd); fd = -1
+            safe_unlink(temporary, logger=log, description="временный установщик NeoForge")
+            log.warning("NeoForge installer attempt %s/4 (%s) failed: %s", attempt_index, source_name, exc)
+            if attempt_index < 4:
+                if cancel_event is not None and cancel_event.wait(1.5):
+                    raise DownloadCancelled("Загрузка NeoForge отменена пользователем.")
+                elif cancel_event is None:
+                    time.sleep(1.5)
+        finally:
+            if fd >= 0:
+                try: os.close(fd)
+                except OSError: pass
+    raise RuntimeError("Не удалось скачать установщик NeoForge после 4 последовательных попыток.\n" + "\n".join(errors[-8:]))
 
 
 def _sha1_file(path: Path) -> str:
@@ -1290,6 +1283,8 @@ class LaunchWorker(QThread):
         self.java_path = java_path.strip()
         self.auto_java = bool(auto_java)
         self.jvm_arguments = jvm_arguments.strip()
+        self.console_log_path = self.instance_dir / "logs" / "fiercy-console-latest.log"
+        self.process_handle = None
 
     def run(self) -> None:
         launch_started = time.monotonic()
@@ -1373,16 +1368,26 @@ class LaunchWorker(QThread):
                 startup_info = subprocess.STARTUPINFO()
                 startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 startup_info.wShowWindow = subprocess.SW_HIDE
-            game_process = subprocess.Popen(
-                command,
-                cwd=str(self.instance_dir),
-                creationflags=creation_flags,
-                startupinfo=startup_info,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.STDOUT,
-                close_fds=(os.name != "nt"),
-            )
+            # Не выбрасываем stdout/stderr: ранние ошибки JVM часто происходят до
+            # создания crash-report и иначе бесследно теряются в GUI-лаунчере.
+            self.console_log_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.console_log_path.open("wb") as console_output:
+                console_output.write(
+                    (f"FiercyLauncher console capture\nVersion: {self.version_id}\n"
+                     f"Started: {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n").encode("utf-8", errors="replace")
+                )
+                console_output.flush()
+                game_process = subprocess.Popen(
+                    command,
+                    cwd=str(self.instance_dir),
+                    creationflags=creation_flags,
+                    startupinfo=startup_info,
+                    stdin=subprocess.DEVNULL,
+                    stdout=console_output,
+                    stderr=subprocess.STDOUT,
+                    close_fds=(os.name != "nt"),
+                )
+                self.process_handle = game_process
             log.info("Minecraft стартовал: pid=%s version=%s sharedRoot=%s gameDir=%s java=%s ram=%sG",
                      game_process.pid, self.version_id, self.game_root, self.instance_dir, launch_java, ram)
             log.info("Launch timing: process spawned in %.3fs total", time.monotonic() - launch_started)

@@ -1,4 +1,4 @@
-; Инсталлятор FiercyLauncher (Inno Setup 6).  Сборка:  iscc /DAppVersion=1.0.2.5 installer\FiercyLauncher.iss
+; Инсталлятор FiercyLauncher (Inno Setup 6).  Сборка:  iscc /DAppVersion=1.0.2.10 installer\FiercyLauncher.iss
 ; Регистрирует приложение в «Параметры → Приложения» (Apps & Features), создаёт ярлыки и деинсталлятор.
 ; Ставится в профиль пользователя — права администратора не нужны, автообновление работает без UAC.
 #ifndef AppVersion

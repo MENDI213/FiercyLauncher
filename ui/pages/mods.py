@@ -68,7 +68,7 @@ def _build_catalog(win) -> QWidget:
     box.setSpacing(12)
 
     win.catalog_source = str(win.settings.value("catalog/source", "modrinth"))
-    if win.catalog_source not in ("modrinth", "curseforge", "fiercy"):
+    if win.catalog_source not in ("modrinth", "curseforge", "fiercy", "ftb"):
         win.catalog_source = "modrinth"
     win.catalog_controls_widget = QWidget()
     win.catalog_controls_widget.setObjectName("ModrinthCatalogControls")
@@ -128,7 +128,7 @@ def _build_catalog(win) -> QWidget:
     win.catalog_source_combo = WheelSafeComboBox()
     win.catalog_source_combo.setMinimumHeight(40)
     win.catalog_source_combo.setMinimumWidth(130)
-    for label, value in (('Modrinth', 'modrinth'), ('CurseForge', 'curseforge'), ('Fiercy', 'fiercy')):
+    for label, value in (('Modrinth', 'modrinth'), ('CurseForge', 'curseforge'), ('Fiercy', 'fiercy'), ('FTB', 'ftb')):
         win.catalog_source_combo.addItem(label, value)
     win.catalog_source_combo.setCurrentIndex(win.catalog_source_combo.findData(win.catalog_source))
     win.catalog_source_combo.currentIndexChanged.connect(win._catalog_source_changed)

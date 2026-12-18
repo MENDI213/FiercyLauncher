@@ -11,7 +11,9 @@ import uuid
 from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
-from PyQt5.QtCore import QTimer
+from PyQt5.QtCore import QTimer, QUrl
+from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtWidgets import QApplication
 
 from services.github_service import ReleaseCheckWorker, AssetDownloadWorker, StaticContentWorker
 from utils.logging_setup import log_file, user_data_dir
@@ -324,6 +326,89 @@ class UpdatesMixin:
                     viewer.setTextCursor(cursor)
             except OSError:
                 viewer.setPlainText(empty_text)
+
+    def _minecraft_diagnostic_root(self) -> Path:
+        raw = getattr(self, "_game_diagnostic_instance_dir", None)
+        if raw:
+            try:
+                return Path(raw).expanduser().resolve()
+            except (OSError, TypeError, ValueError):
+                pass
+        return self._game_logs_directory()
+
+    def run_minecraft_diagnostics(self, automatic: bool = False, launch_error: str = ""):
+        from core.crash_diagnostics import analyze_minecraft_failure
+        root = self._minecraft_diagnostic_root()
+        console = getattr(self, "_game_console_log_path", None)
+        started = float(getattr(self, "_game_process_started_at", 0.0) or 0.0)
+        runtime = None
+        if started:
+            import time
+            runtime = max(0.0, time.time() - started)
+        try:
+            since_timestamp = float(getattr(self, "_game_launch_started_at", 0.0) or 0.0)
+            result = analyze_minecraft_failure(root, console, launch_error, runtime, since_timestamp)
+        except Exception as exc:
+            log.exception("Minecraft diagnostic failed")
+            result = {"title": "Не удалось выполнить диагностику", "summary": str(exc),
+                      "copy_text": f"Не удалось выполнить локальную диагностику: {exc}",
+                      "crash_report_path": "", "latest_log_path": "", "console_log_path": ""}
+        self._last_minecraft_diagnostic = result
+        if hasattr(self, "diagnostic_status_label"):
+            self.diagnostic_status_label.setText(str(result.get("summary", result.get("title", "Диагностика завершена"))))
+        if hasattr(self, "diagnostic_view"):
+            self.diagnostic_view.setPlainText(str(result.get("copy_text", "")))
+        if not automatic and hasattr(self, "diagnostic_status_label"):
+            self._notify("Диагностика Minecraft", str(result.get("title", "Готово")), "info", 5000)
+        return result
+
+    @staticmethod
+    def _open_diagnostic_file(path: Path) -> bool:
+        try:
+            if not path.is_file() or path.is_symlink():
+                return False
+            return bool(QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve()))))
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    def open_latest_crash_report(self):
+        root = self._minecraft_diagnostic_root()
+        candidates = []
+        for folder, pattern in ((root / "crash-reports", "*.txt"),
+                                (root / "logs" / "crash-reports", "*.txt"),
+                                (root, "hs_err_pid*.log"), (root / "logs", "hs_err_pid*.log")):
+            try:
+                candidates.extend(path for path in folder.glob(pattern) if path.is_file() and not path.is_symlink())
+            except OSError:
+                continue
+        if candidates:
+            path = max(candidates, key=lambda item: item.stat().st_mtime)
+            if not self._open_diagnostic_file(path):
+                self._open_folder(path.parent)
+        else:
+            self._notify("Crash-report не найден", "Minecraft мог завершиться до создания отчёта. Открой latest.log или консоль запуска.", "warning")
+            self._open_folder(root / "crash-reports")
+
+    def open_latest_game_log(self):
+        path = self._minecraft_diagnostic_root() / "logs" / "latest.log"
+        if not self._open_diagnostic_file(path):
+            self._notify("latest.log не найден", "Этот запуск мог завершиться до создания игрового лога.", "warning")
+            self._open_folder(path.parent)
+
+    def open_minecraft_console_log(self):
+        raw = getattr(self, "_game_console_log_path", None)
+        path = Path(raw) if raw else self._minecraft_diagnostic_root() / "logs" / "fiercy-console-latest.log"
+        if not self._open_diagnostic_file(path):
+            self._notify("Консольный лог не найден", "Запусти Minecraft через FiercyLauncher, чтобы сохранить вывод Java.", "warning")
+            self._open_folder(path.parent)
+
+    def copy_minecraft_error(self):
+        result = getattr(self, "_last_minecraft_diagnostic", {}) or self.run_minecraft_diagnostics(automatic=True)
+        content = str(result.get("copy_text", "")).strip()
+        if not content:
+            content = str(result.get("summary", "Диагностика не содержит текста."))
+        QApplication.clipboard().setText(content)
+        self._notify("Ошибка скопирована", "Диагностика и найденные фрагменты логов скопированы в буфер обмена. Секреты в логах скрываются.", "success")
 
     def open_log_folder(self):
         self._open_folder(user_data_dir() / "logs")

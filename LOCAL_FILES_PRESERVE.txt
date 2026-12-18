@@ -1,0 +1,7 @@
+Local files intentionally excluded from this source archive:
+- config/secrets.local.json
+- config/server.local.json
+
+They contain private credentials or local server settings and are ignored by Git.
+When updating an existing FiercyLauncher folder, extract this archive over the existing project without deleting those two files first.
+Keep your own backup of them. The .example.json files remain included.

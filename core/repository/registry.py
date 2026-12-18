@@ -28,6 +28,7 @@ SOURCES: dict[str, Source] = {
     "modrinth": Source("modrinth", "Modrinth", "", ("mod", "resourcepack", "shader", "modpack")),
     "curseforge": Source("curseforge", "CurseForge", "cf-", ("mod", "resourcepack", "shader", "modpack")),
     "fiercy": Source("fiercy", "Fiercy", "fy-", ("mod", "resourcepack", "shader", "modpack")),
+    "ftb": Source("ftb", "Feed The Beast", "ftb-", ("modpack",)),
 }
 
 

@@ -41,11 +41,20 @@ def is_trusted_neoforge_download_url(url: str) -> bool:
     if host in {
         "maven.neoforged.net", "maven.minecraftforge.net",
         "bmclapi2.bangbang93.com", "bmclapi.bangbang93.com",
-        "mirrors.ustc.edu.cn", "mirrors.qlu.edu.cn", "bmclapi.lunar.cc",
+        "mirrors.ustc.edu.cn", "mirrors.qlu.edu.cn", "mirrors.cernet.edu.cn",
+        "mirror.nyist.edu.cn", "bmclapi.lunar.cc",
     }:
         return True
-    # BMCLAPI currently distributes files through numbered Sakura edge hosts.
-    return bool(re.fullmatch(r"bmclapi(?:[0-9]+)?\.sakura\.sld\.tw", host))
+    # BMCLAPI redirects through several CDN edge networks. Keep these patterns
+    # narrowly scoped to provider-specific hostnames; do not trust arbitrary
+    # subdomains or lookalike suffixes.
+    if re.fullmatch(r"bmclapi(?:[0-9]+)?\.sakura\.sld\.tw", host):
+        return True
+    if re.fullmatch(r"bmclapi[0-9]*\.mcsw\.io", host):
+        return True
+    if re.fullmatch(r"[0-9]+\.bmclapi\.tianpao\.mini1\.vip", host):
+        return True
+    return False
 
 
 def neoforge_bmclapi_list_url(minecraft_version: str) -> str:

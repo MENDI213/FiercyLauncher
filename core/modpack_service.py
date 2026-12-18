@@ -1,10 +1,11 @@
-"""Импорт Modrinth .mrpack и CurseForge export .zip в игровой профиль."""
+"""Импорт Modrinth, CurseForge и Feed The Beast модпаков в игровой профиль."""
 from __future__ import annotations
 
 import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -55,6 +56,37 @@ def inspect_modpack(archive_path: str | Path) -> dict:
         validate_zip(archive, max_archive_size=1024**3, max_total_size=4 * 1024**3,
                      max_file_size=1024**3, max_entries=100_000)
         names = {item.filename.replace("\\", "/").lstrip("/") for item in archive.infolist()}
+        if "ftb.json" in names:
+            data = json.loads(archive.read("ftb.json").decode("utf-8"))
+            if not isinstance(data, dict) or data.get("format") != "ftb":
+                raise ValueError("Манифест FTB имеет неверную структуру.")
+            try:
+                pack_id, version_id = int(data.get("pack_id", 0)), int(data.get("version_id", 0))
+            except (TypeError, ValueError):
+                raise ValueError("Манифест FTB содержит некорректный ID сборки или версии.") from None
+            payload = data.get("payload")
+            if pack_id <= 0 or version_id <= 0 or not isinstance(payload, dict):
+                raise ValueError("Манифест FTB неполный или повреждён.")
+            from core.repository.ftb import parse_targets
+            targets = parse_targets(payload.get("targets", []))
+            if not targets.get("minecraft_version"):
+                raise ValueError("В манифесте FTB не указана версия Minecraft.")
+            file_list = payload.get("files", [])
+            if not isinstance(file_list, list) or len(file_list) > 50_000:
+                raise ValueError("Список файлов FTB имеет неверную структуру.")
+            for item in file_list:
+                if not isinstance(item, dict):
+                    raise ValueError("Элемент списка файлов FTB имеет неверный формат.")
+                if item.get("serveronly") or item.get("serverOnly"):
+                    continue
+                if item.get("optional"):
+                    continue
+                normalise_member_name(str(item.get("path") or item.get("name") or ""))
+            return {"format": "ftb", "name": str(data.get("name") or path.stem),
+                    "minecraft_version": targets["minecraft_version"],
+                    "loader": targets["loader"], "loader_version": targets["loader_version"],
+                    "pack_id": pack_id, "version_id": version_id,
+                    "_ftb_payload": payload}
         if "modrinth.index.json" in names:
             index = json.loads(archive.read("modrinth.index.json").decode("utf-8"))
             if not isinstance(index, dict) or index.get("formatVersion") != 1:
@@ -157,6 +189,7 @@ class ModpackImportWorker(QThread):
             metadata = inspect_modpack(self.archive_path)
             if not metadata["minecraft_version"]:
                 raise RuntimeError("В манифесте сборки не указана версия Minecraft.")
+            ftb_payload = metadata.pop("_ftb_payload", None) if metadata.get("format") == "ftb" else None
             self.game_root.mkdir(parents=True, exist_ok=True)
             self.instance_dir.mkdir(parents=True, exist_ok=True)
             self.progress.emit(4, "Проверка формата сборки…")
@@ -184,8 +217,12 @@ class ModpackImportWorker(QThread):
 
             if metadata["format"] == "modrinth":
                 self._install_modrinth_pack()
-            else:
+            elif metadata["format"] == "curseforge":
                 self._install_curseforge_pack()
+            elif metadata["format"] == "ftb":
+                self._install_ftb_pack(ftb_payload or {})
+            else:
+                raise RuntimeError(f"Неизвестный формат сборки: {metadata['format']}.")
             for folder in ("mods", "config", "saves", "resourcepacks", "shaderpacks", "screenshots"):
                 self._check_cancelled()
                 (self.instance_dir / folder).mkdir(parents=True, exist_ok=True)
@@ -250,6 +287,63 @@ class ModpackImportWorker(QThread):
                     )
                 self.progress.emit(50 + int(number * 35 / total), f"Загружен файл сборки: {number}/{total}")
             self._extract_overrides(archive, "overrides/")
+
+    def _install_ftb_pack(self, payload: dict):
+        """Устанавливает клиентские файлы FTB по URL и SHA-1 из официального манифеста."""
+        files = payload.get("files", []) if isinstance(payload, dict) else []
+        if not isinstance(files, list):
+            raise RuntimeError("FTB вернул некорректный список файлов.")
+        selected = [item for item in files if isinstance(item, dict)
+                    and not bool(item.get("serveronly", item.get("serverOnly", False)))
+                    and not bool(item.get("optional", False))]
+        if not selected:
+            raise RuntimeError("В выбранной версии FTB нет обязательных клиентских файлов.")
+        total = len(selected)
+        downloaded = 0
+        for number, item in enumerate(selected, 1):
+            self._check_cancelled()
+            relative = str(item.get("path") or item.get("name") or "").strip()
+            target = _safe_member_path(self.instance_dir, relative)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            raw_urls = [item.get("url")] + (item.get("mirrors") if isinstance(item.get("mirrors"), list) else [])
+            urls = []
+            for raw_url in raw_urls:
+                url = str(raw_url or "").strip()
+                if url and url not in urls:
+                    urls.append(url)
+            if not urls:
+                raise RuntimeError(f"В манифесте FTB нет ссылки на файл: {relative}.")
+            sha1 = str(item.get("sha1") or "").strip().lower()
+            if sha1 and not re.fullmatch(r"[a-f0-9]{40}", sha1):
+                raise RuntimeError(f"В манифесте FTB некорректная SHA-1 для {relative}.")
+            try:
+                declared_size = max(0, int(item.get("size", 0) or 0))
+            except (TypeError, ValueError):
+                declared_size = 0
+            max_size = min(1024 * 1024 * 1024, max(64 * 1024 * 1024, declared_size + 2 * 1024 * 1024))
+            errors = []
+            saved = False
+            for url in urls[:5]:
+                try:
+                    _download_verified(
+                        url, target, {"sha1": sha1} if sha1 else {}, max_size=max_size,
+                        cancel_event=self.cancel_event, download_control=self.download_control,
+                        rate_limiter=self.rate_limiter,
+                        progress=lambda message, n=number, name=target.name: self.progress.emit(
+                            50 + int((n - 1) * 35 / total), f"FTB {n}/{total} · {name}: {message}"
+                        ),
+                    )
+                    saved = True
+                    break
+                except DownloadCancelled:
+                    raise
+                except Exception as exc:
+                    errors.append(str(exc))
+                    log.warning("FTB download failed for %s: %s", relative, exc)
+            if not saved:
+                raise RuntimeError(f"Не удалось загрузить файл FTB {relative}: " + " | ".join(errors[-3:]))
+            downloaded += 1
+            self.progress.emit(50 + int(downloaded * 35 / total), f"Загружены файлы FTB: {downloaded}/{total}")
 
     def _install_curseforge_pack(self):
         if not self.curseforge_api_key:

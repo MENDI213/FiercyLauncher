@@ -490,6 +490,18 @@ class GameMixin:
         jvm_arguments = self.jvm_edit.text().strip() if hasattr(self, "jvm_edit") else str(
             self.settings.value("game/jvm_arguments", ""))
         button.setEnabled(False)
+        import time
+        self._game_diagnostic_instance_dir = Path(instance_dir).expanduser().resolve()
+        self._game_console_log_path = self._game_diagnostic_instance_dir / "logs" / "fiercy-console-latest.log"
+        self._game_launch_started_at = time.time()
+        self._game_process_started_at = 0.0
+        self._game_diagnostic_pending_pid = 0
+        self._game_process_handle = None
+        self._last_minecraft_diagnostic = {}
+        if hasattr(self, "diagnostic_status_label"):
+            self.diagnostic_status_label.setText("Minecraft запускается. При аварийном завершении лаунчер соберёт свежие логи и разберёт ошибку.")
+        if hasattr(self, "diagnostic_view"):
+            self.diagnostic_view.clear()
         self._launch_button_in_use = button
         self._set_status("запуск Minecraft")
         self.launch_worker = LaunchWorker(
@@ -512,6 +524,12 @@ class GameMixin:
             self._game_process_create_time = None
         self._minecraft_running_pids.add(int(pid))
         self._minecraft_running = True
+        self._game_diagnostic_pending_pid = int(pid)
+        self._game_process_started_at = __import__("time").time()
+        worker = getattr(self, "launch_worker", None)
+        if worker is not None:
+            self._game_console_log_path = Path(getattr(worker, "console_log_path", self._game_console_log_path))
+            self._game_process_handle = getattr(worker, "process_handle", None)
         self._refresh_play_buttons()
         log.info("Minecraft process tracked by launcher: pid=%s", pid)
 
@@ -531,6 +549,7 @@ class GameMixin:
             log.debug("Unable to enumerate processes while checking Minecraft state", exc_info=True)
 
         tracked_pid = int(self._game_process_pid or 0)
+        tracked_process_exited = False
         if tracked_pid:
             try:
                 tracked = psutil.Process(tracked_pid)
@@ -542,9 +561,11 @@ class GameMixin:
                 else:
                     self._game_process_pid = 0
                     self._game_process_create_time = None
+                    tracked_process_exited = True
             except (psutil.NoSuchProcess, psutil.ZombieProcess):
                 self._game_process_pid = 0
                 self._game_process_create_time = None
+                tracked_process_exited = True
             except (psutil.AccessDenied, OSError):
                 # Prefer a temporary false-positive to allowing a duplicate client.
                 if self._game_process_create_time is not None:
@@ -559,6 +580,8 @@ class GameMixin:
             else:
                 log.info("All tracked Minecraft client processes have exited")
         self._refresh_play_buttons()
+        if tracked_process_exited or (previous and not self._minecraft_running):
+            self._handle_minecraft_process_exit()
 
     def _refresh_play_buttons(self) -> None:
         if not hasattr(self, "play_button"):
@@ -628,6 +651,23 @@ class GameMixin:
         self._set_status("ошибка запуска")
         self._notify("Не удалось запустить Minecraft", message, "error", 8000)
         self._refresh_minecraft_process_state()
+        self.run_minecraft_diagnostics(automatic=True, launch_error=message)
+
+    def _handle_minecraft_process_exit(self):
+        pid = int(getattr(self, "_game_diagnostic_pending_pid", 0) or 0)
+        if not pid:
+            return
+        self._game_diagnostic_pending_pid = 0
+        process_handle = getattr(self, "_game_process_handle", None)
+        try:
+            exit_code = process_handle.poll() if process_handle is not None else None
+        except (OSError, ValueError):
+            exit_code = None
+        if exit_code == 0:
+            if hasattr(self, "diagnostic_status_label"):
+                self.diagnostic_status_label.setText("Minecraft завершил работу штатно. Код выхода: 0. Признаков аварийного завершения нет.")
+            return
+        QTimer.singleShot(450, lambda: self.run_minecraft_diagnostics(automatic=True))
 
     # -------------------------- Settings --------------------------
     def _browse_game_dir(self):
