@@ -13,7 +13,7 @@ text = f"""VSVersionInfo(
   kids=[
     StringFileInfo([StringTable('040904B0', [
       StringStruct('CompanyName', 'Fiercy'),
-      StringStruct('FileDescription', 'FiercyLauncher — Minecraft launcher'),
+      StringStruct('FileDescription', 'FiercyLauncher - Minecraft launcher'),
       StringStruct('FileVersion', '{version}'),
       StringStruct('InternalName', 'FiercyLauncher'),
       StringStruct('LegalCopyright', 'Copyright (c) Fiercy'),
@@ -27,4 +27,4 @@ text = f"""VSVersionInfo(
 out = ROOT / "build"
 out.mkdir(exist_ok=True)
 (out / "version_info.txt").write_text(text, encoding="utf-8")
-print("build/version_info.txt для версии", version)
+print(f"Generated build/version_info.txt for version {version}")
