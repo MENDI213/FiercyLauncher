@@ -19,7 +19,9 @@ def build_stylesheet(data: dict[str, Any]) -> str:
     pt = lambda n: f"{max(7, round(n * scale * 10) / 10)}pt"  # noqa: E731
     fonts = ", ".join(f"'{f}'" if " " in f else f for f in
                       (str(g["font_family"]).replace("'", ""),) + FONT_STACK)
-    rw, rc, rb, rk = g["window_radius"], g["card_radius"], g["button_radius"], g["control_radius"]
+    # Qt рисует углы квадратными, если радиус больше половины высоты элемента — ограничиваем.
+    rw, rc, rb, rk = (min(int(g["window_radius"]), 32), min(int(g["card_radius"]), 26),
+                      min(int(g["button_radius"]), 22), min(int(g["control_radius"]), 18))
     op = max(35, min(100, int(g.get("panel_opacity", 88)))) / 100.0
     window = QColor(str(p["window"])).name()
     window2 = QColor(str(p["panel_alt"])).name()
@@ -69,7 +71,7 @@ QMainWindow {{ background: {window}; }}
 /* --- Поверхности --- */
 #Card, #ActionGroup, #StatTile {{ background: {panel}; border: 1px solid {border_soft}; border-radius: {rc}px; }}
 #StatTile {{ background: {panel_alt}; border-radius: {rk + 2}px; }}
-#HeroCard {{ background: {panel}; border: 1px solid {border}; border-radius: {rc + 4}px; }}
+#HeroCard {{ background: {panel}; border: 1px solid {border}; border-radius: {rc + 2}px; }}
 #HeroBanner {{ background: transparent; border: 0; }}
 #CardIcon, #EmptyIcon {{ background: {_rgba(accent, 0.14)}; border-radius: 12px; }}
 #EmptyIcon {{ border-radius: 32px; background: {panel_alt}; }}
@@ -143,7 +145,8 @@ QScrollBar::handle:horizontal:hover {{ background: {_rgba(accent, 0.65)}; }}
 /* --- Слайдер --- */
 QSlider::groove:horizontal {{ height: 6px; border-radius: 3px; background: {_rgba(p['border'], 0.8)}; }}
 QSlider::sub-page:horizontal {{ border-radius: 3px; background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {accent}, stop:1 {accent2}); }}
-QSlider::handle:horizontal {{ width: 18px; height: 18px; margin: -7px 0; border-radius: 9px; background: #FFFFFF; border: 3px solid {accent}; }}
+QSlider {{ min-height: 26px; }}
+QSlider::handle:horizontal {{ width: 14px; height: 14px; margin: -6px 0; border-radius: 9px; background: #FFFFFF; border: 2px solid {accent}; }}
 QSlider::handle:horizontal:hover {{ border-color: {accent2}; }}
 
 /* --- Прочее --- */
@@ -171,7 +174,7 @@ QPushButton#ModTypeFilter:checked {{ color: {p['button_text']}; border-color: tr
 #ToastIcon {{ font-weight: 900; }}
 QToolButton#ToastClose {{ border: 0; border-radius: 10px; color: {muted}; }}
 QToolButton#ToastClose:hover {{ background: {_rgba(text, 0.1)}; color: {text}; }}
-#ActivityDrawer {{ background: {_rgba(p['sidebar'], 0.985)}; border: 1px solid {border}; border-radius: {rc}px; }}
+#ActivityDrawer {{ background: {_rgba(p['sidebar'], 1.0)}; border: 1px solid {border}; border-radius: {rc}px; }}
 #ActivityTitle {{ font-size: {pt(13)}; font-weight: 800; }}
 #NoteRow {{ background: {panel_alt}; border: 1px solid {border_soft}; border-radius: {rk + 2}px; }}
 #NoteRow:hover {{ border-color: {_rgba(accent, 0.45)}; }}

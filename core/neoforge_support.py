@@ -6,6 +6,7 @@ the installer's own processor pipeline still creates the version JSON and librar
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import zipfile
@@ -55,6 +56,71 @@ def is_trusted_neoforge_download_url(url: str) -> bool:
     if re.fullmatch(r"[0-9]+\.bmclapi\.tianpao\.mini1\.vip", host):
         return True
     return False
+
+
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_PRIVATE_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".corp", ".intranet", ".arpa")
+
+
+def is_safe_neoforge_redirect_target(url: str) -> bool:
+    """Whether a *redirect target* from a trusted NeoForge origin may be followed.
+
+    BMCLAPI hands out downloads from a constantly changing pool of CDN/university
+    mirrors, so a hostname allow-list always lags behind (this is what kept
+    producing "перенаправил на недоверенный адрес" for each new edge host).
+    Safety therefore does not rest on the hostname: only HTTPS, no credentials,
+    default port, a public DNS name (no IP literals or internal suffixes) are
+    accepted, and every artifact is verified by hash/structure after download.
+    """
+    try:
+        parsed = urlsplit(str(url or ""))
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https" or parsed.username or parsed.password:
+        return False
+    if port not in (None, 443):
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host or len(host) > 253 or "." not in host or host == "localhost":
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False  # IP literals could point at the local network
+    except ValueError:
+        pass
+    if host.endswith(_PRIVATE_SUFFIXES):
+        return False
+    return all(_DNS_LABEL.fullmatch(label) for label in host.split("."))
+
+
+def is_allowed_neoforge_url(url: str, *, redirected: bool) -> bool:
+    """Origin URLs must be on the strict list; redirect targets only need to be safe."""
+    if is_trusted_neoforge_download_url(url):
+        return True
+    return bool(redirected and is_safe_neoforge_redirect_target(url))
+
+
+def validate_neoforge_installer_archive(path: str | Path, minecraft_version: str, loader_version: str) -> None:
+    """Structural check of a downloaded installer jar; raises ValueError when it is not the requested build."""
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            names = set(archive.namelist())
+            profile_name = next((n for n in ("install_profile.json", "data/install_profile.json") if n in names), None)
+            if profile_name is None:
+                raise ValueError("в установщике нет install_profile.json")
+            profile = json.loads(archive.read(profile_name).decode("utf-8-sig"))
+    except (OSError, zipfile.BadZipFile, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"установщик NeoForge нельзя прочитать: {exc}") from exc
+    if not isinstance(profile, dict):
+        raise ValueError("install_profile.json имеет неверную структуру")
+    declared_mc = str(profile.get("minecraft") or "").strip()
+    if declared_mc and declared_mc != str(minecraft_version).strip():
+        raise ValueError(f"установщик предназначен для Minecraft {declared_mc}, а нужен {minecraft_version}")
+    tail = str(loader_version or "").strip().split("-")[-1]
+    identity = " ".join(str(profile.get(key) or "") for key in ("version", "path", "profile"))
+    if tail and str(profile.get("version") or "").strip() and tail not in identity:
+        raise ValueError(f"установщик содержит другую сборку загрузчика (ожидалась {loader_version})")
 
 
 def neoforge_bmclapi_list_url(minecraft_version: str) -> str:

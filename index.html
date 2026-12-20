@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fiercy — лаунчер Minecraft со сборками, модами и обновлениями</title>
+  <meta name="description" content="FiercyLauncher — быстрый лаунчер Minecraft для Windows: каталог Modrinth и CurseForge, сборки Fabric, Forge, NeoForge и Quilt, официальная сборка FiercyZombi и проверка файлов по SHA-256.">
+  <meta name="theme-color" content="#070A14">
+  <link rel="icon" type="image/png" href="assets/FiercyCity.png">
+  <link rel="apple-touch-icon" href="assets/FiercyCity.png">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Fiercy — лаунчер Minecraft">
+  <meta property="og:description" content="Сборки, моды и обновления в одном окне. Бесплатно, с открытым кодом.">
+  <meta property="og:image" content="https://mendi213.github.io/FiercyLauncher/assets/FiercyCity.png">
+  <meta name="twitter:card" content="summary">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script>document.documentElement.classList.add("js");</script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9B5CFF"/><stop offset="1" stop-color="#27D7E8"/></linearGradient>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l12-7.2a1 1 0 0 0 0-1.72l-12-7.2A1 1 0 0 0 7 4.8z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7z"/><path d="M3.5 7 12 11.8 20.5 7M12 11.8v9.7"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9z"/><path d="M19 3v4M17 5h4"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5L3 9M3 4v5h5M4 13a8 8 0 0 0 14.5 4.5L21 15M21 20v-5h-5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10.5l5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v6c0 4.5 3.2 7.8 7.5 9 4.3-1.2 7.5-4.5 7.5-9V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2.5 4.5 13.5H11l-1 8 8.5-11H12z"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.8-.9 1.8-1.8 0-1.6-1.4-1.9-1.4-3.2 0-1 .8-1.7 1.9-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><path d="M7.5 11v.01M10 7.5v.01M14.5 7.5v.01"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-ext" viewBox="0 0 24 24"><path d="M7 17 17 7M9 7h8v8"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l1.8 2.2H4.2z"/><path d="M10 21h4"/></symbol>
+    <symbol id="i-win" viewBox="0 0 24 24"><path d="M3 5.6 10.5 4.5v7H3zM11.5 4.4 21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.4zM11.5 12.5H21V21l-9.5-1.4z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></symbol>
+  </defs>
+</svg>
+
+<a class="skip" href="#main">К содержимому</a>
+
+<header class="nav" id="top">
+  <div class="wrap nav-in">
+    <a class="brand" href="#top" aria-label="Fiercy — на главную">
+      <img src="assets/FiercyCity.png" width="36" height="36" alt="" class="brand-logo">
+      <span class="brand-name">FIERCY</span>
+    </a>
+    <nav class="nav-links" id="navLinks" aria-label="Основная навигация">
+      <a href="#features">Возможности</a>
+      <a href="#inside">Внутри</a>
+      <a href="#catalog">Каталог</a>
+      <a href="#download">Скачать</a>
+      <a href="#faq">Вопросы</a>
+    </nav>
+    <div class="nav-cta">
+      <a class="btn btn-ghost btn-sm" href="https://github.com/MENDI213/FiercyLauncher" target="_blank" rel="noopener"><svg class="ic" aria-hidden="true"><use href="#i-github"/></svg>GitHub</a>
+      <a class="btn btn-primary btn-sm" href="#download">Скачать</a>
+    </div>
+    <button class="burger" id="burger" aria-label="Меню" aria-expanded="false" aria-controls="navLinks"><svg class="ic"><use href="#i-menu"/></svg></button>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- ───────────── HERO ───────────── -->
+<section class="hero">
+  <div class="orb orb-a" aria-hidden="true"></div>
+  <div class="orb orb-b" aria-hidden="true"></div>
+  <div class="grid-bg" aria-hidden="true"></div>
+  <div class="wrap hero-in">
+    <div class="hero-copy">
+      <a class="chip chip-link" href="#download"><span class="dot"></span><span>Версия <b data-version>1.0.2.13</b> · Windows 10/11</span><svg class="ic ic-sm"><use href="#i-arrow"/></svg></a>
+      <h1>Твой мир.<br><span class="grad">Твои правила.</span></h1>
+      <p class="lead">Лаунчер Minecraft, в котором сборки, моды и обновления собраны в одном окне. Быстро ставит, аккуратно хранит, сам проверяет файлы.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" data-dl="setup" href="https://github.com/MENDI213/FiercyLauncher/releases/latest/download/FiercySetup.exe"><svg class="ic"><use href="#i-win"/></svg>Скачать для Windows</a>
+        <a class="btn btn-secondary btn-lg" href="#catalog"><svg class="ic"><use href="#i-search"/></svg>Открыть каталог</a>
+      </div>
+      <ul class="hero-meta">
+        <li><svg class="ic ic-sm"><use href="#i-shield"/></svg>Проверка SHA-256</li>
+        <li><svg class="ic ic-sm"><use href="#i-check"/></svg>Бесплатно</li>
+        <li><svg class="ic ic-sm"><use href="#i-github"/></svg>Открытый код</li>
+      </ul>
+    </div>
+
+    <div class="hero-visual" aria-hidden="true">
+      <div class="float f1"><svg class="ic ic-sm"><use href="#i-check"/></svg><span>NeoForge 21.1.268</span></div>
+      <div class="float f2"><svg class="ic ic-sm"><use href="#i-shield"/></svg><span>SHA-256 проверено</span></div>
+      <div class="float f3"><svg class="ic ic-sm"><use href="#i-download"/></svg><span>Modrinth · CurseForge</span></div>
+      <div class="tilt" id="tilt">
+        <div class="app" data-theme="violet">
+          <div class="app-bar">
+            <img src="assets/FiercyCity.png" width="22" height="22" alt="">
+            <b>FIERCY</b><i class="ver" data-version>1.0.2.13</i>
+            <span class="app-status">● Список версий загружен</span>
+          </div>
+          <div class="app-body">
+            <div class="app-side">
+              <div class="nav-i on"><svg class="ic"><use href="#i-play"/></svg>Игра</div>
+              <div class="nav-i"><svg class="ic"><use href="#i-cube"/></svg>Моды и сборки</div>
+              <div class="nav-i"><svg class="ic"><use href="#i-spark"/></svg>FiercyCity</div>
+              <div class="nav-i"><svg class="ic"><use href="#i-gear"/></svg>Настройки</div>
+              <div class="nav-i"><svg class="ic"><use href="#i-refresh"/></svg>Обновления</div>
+              <div class="grow"></div>
+              <div class="nav-i"><svg class="ic"><use href="#i-download"/></svg>Загрузки</div>
+            </div>
+            <div class="app-main">
+              <div class="a-hero">
+                <div class="a-hero-t">
+                  <small>ИГРА</small>
+                  <h3>FiercyZombi</h3>
+                  <p>Minecraft 1.21.1 · NeoForge</p>
+                </div>
+                <img class="a-emblem" src="assets/FiercyCity.png" width="64" height="64" alt="">
+                <div class="a-row">
+                  <div class="a-field">Steve</div>
+                  <div class="a-field grow">FiercyZombi 1.21.1</div>
+                </div>
+                <div class="a-play"><svg class="ic"><use href="#i-play"/></svg>ИГРАТЬ</div>
+              </div>
+              <div class="a-tiles">
+                <div><small>СБОРКИ</small><b>3</b></div>
+                <div><small>ПАМЯТЬ</small><b>8 ГБ</b></div>
+                <div><small>СОСТОЯНИЕ</small><b class="ok">Готов</b></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────── ВОЗМОЖНОСТИ ───────────── -->
+<section class="section" id="features">
+  <div class="wrap">
+    <header class="sec-head reveal">
+      <span class="eyebrow">Возможности</span>
+      <h2>Всё для игры — <span class="grad">без лишнего</span></h2>
+      <p>Никакой возни с папками и версиями: выбираешь, нажимаешь, играешь.</p>
+    </header>
+    <div class="cards" id="featureCards">
+      <article class="card feat reveal"><span class="ico"><svg class="ic"><use href="#i-search"/></svg></span><h3>Каталог в лаунчере</h3><p>Моды, ресурспаки, шейдеры и готовые сборки из Modrinth и CurseForge — с установкой в один клик.</p></article>
+      <article class="card feat reveal"><span class="ico"><svg class="ic"><use href="#i-cube"/></svg></span><h3>Сборки без хаоса</h3><p>У каждой сборки своя папка: моды и сохранения не путаются между версиями.</p></article>
+      <article class="card feat reveal"><span class="ico"><svg class="ic"><use href="#i-layers"/></svg></span><h3>Любой загрузчик</h3><p>Vanilla, Fabric, Forge, NeoForge и Quilt. Нужная Java ставится автоматически.</p></article>
+      <article class="card feat reveal"><span class="ico"><svg class="ic"><use href="#i-spark"/></svg></span><h3>Сборка FiercyZombi</h3><p>Официальная сборка с обновлениями, проверкой файлов и восстановлением настроек.</p></article>
+      <article class="card feat reveal"><span class="ico"><svg class="ic"><use href="#i-shield"/></svg></span><h3>Безопасные обновления</h3><p>Релизы проверяются по подписи и SHA-256. Повреждённый файл не установится.</p></article>
+      <article class="card feat reveal"><span class="ico"><svg class="ic"><use href="#i-palette"/></svg></span><h3>Твой стиль</h3><p>Шесть тем, свои цвета, скругления и плотность. Для слабых ПК — режим без анимаций.</p></article>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────── ВНУТРИ ЛАУНЧЕРА ───────────── -->
+<section class="section section-alt" id="inside">
+  <div class="wrap">
+    <header class="sec-head reveal">
+      <span class="eyebrow">Внутри</span>
+      <h2>Посмотри, как это <span class="grad">выглядит</span></h2>
+    </header>
+    <div class="tabs reveal" role="tablist" aria-label="Разделы лаунчера" id="insideTabs">
+      <button role="tab" aria-selected="true" aria-controls="pane-catalog" id="tab-catalog" class="tab on">Каталог</button>
+      <button role="tab" aria-selected="false" aria-controls="pane-builds" id="tab-builds" class="tab" tabindex="-1">Мои сборки</button>
+      <button role="tab" aria-selected="false" aria-controls="pane-style" id="tab-style" class="tab" tabindex="-1">Оформление</button>
+    </div>
+    <div class="showcase reveal">
+      <div class="app app-wide" id="showApp" data-theme="violet">
+        <div class="app-bar">
+          <img src="assets/FiercyCity.png" width="22" height="22" alt="">
+          <b>FIERCY</b><i class="ver" data-version>1.0.2.13</i>
+          <span class="app-status">● Готов</span>
+        </div>
+        <div class="app-body">
+          <div class="app-side">
+            <div class="nav-i"><svg class="ic"><use href="#i-play"/></svg>Игра</div>
+            <div class="nav-i on"><svg class="ic"><use href="#i-cube"/></svg>Моды и сборки</div>
+            <div class="nav-i"><svg class="ic"><use href="#i-spark"/></svg>FiercyCity</div>
+            <div class="nav-i"><svg class="ic"><use href="#i-gear"/></svg>Настройки</div>
+            <div class="nav-i"><svg class="ic"><use href="#i-refresh"/></svg>Обновления</div>
+          </div>
+          <div class="app-main">
+            <div class="pane on" id="pane-catalog" role="tabpanel" aria-labelledby="tab-catalog">
+              <div class="seg"><span class="on">Каталог</span><span>Мои сборки</span><span>Создать</span></div>
+              <div class="seg seg-s"><span>Моды</span><span>Ресурспаки</span><span>Шейдеры</span><span class="on">Сборки</span></div>
+              <div class="mini-grid">
+                <div class="mini"><i class="mi" style="--c:#e8d9a8">FO</i><div><b>Fabulously Optimized</b><small>robotkoer · Modrinth</small></div><em>Скачать</em></div>
+                <div class="mini"><i class="mi" style="--c:#c64b4b">ZI</i><div><b>Zombie Invade 100 Days</b><small>FlameFire · Modrinth</small></div><em>Скачать</em></div>
+                <div class="mini"><i class="mi" style="--c:#7b5bd6">CO</i><div><b>Cobblemon Official</b><small>CobbledStudios · Modrinth</small></div><em>Скачать</em></div>
+                <div class="mini"><i class="mi" style="--c:#2fbf8c">BM</i><div><b>Better MC [FABRIC]</b><small>SHXRKIE · Modrinth</small></div><em>Скачать</em></div>
+              </div>
+            </div>
+            <div class="pane" id="pane-builds" role="tabpanel" aria-labelledby="tab-builds" hidden>
+              <div class="split">
+                <div class="list">
+                  <div class="li on"><i class="gl z">FZ</i><div><b>FiercyZombi</b><small>1.21.1 · NeoForge</small></div><span class="tag ok">Установлена</span></div>
+                  <div class="li"><i class="gl">FS</i><div><b>Fiercy Survival</b><small>1.20.4 · Fabric</small></div><span class="tag">Готова</span></div>
+                  <div class="li"><i class="gl">PV</i><div><b>PvP 1.8</b><small>1.21 · Vanilla</small></div><span class="tag">Готова</span></div>
+                </div>
+                <div class="detail">
+                  <div class="d-head"><div><b>FiercyZombi</b><small>Папка сборки · 148 модов</small></div><span class="btn-mock">▶ Играть</span></div>
+                  <div class="seg seg-s"><span class="on">Моды</span><span>Параметры</span><span>Импорт</span></div>
+                  <div class="mods">
+                    <div><i></i>TACZ — Timeless and Classics Zero<em>1.1.7</em></div>
+                    <div><i></i>Sodium<em>0.6.13</em></div>
+                    <div><i></i>JEI<em>19.21</em></div>
+                    <div><i></i>Create<em>6.0.4</em></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="pane" id="pane-style" role="tabpanel" aria-labelledby="tab-style" hidden>
+              <p class="pane-hint">Выбери тему — лаунчер ниже перекрасится прямо сейчас.</p>
+              <div class="swatches" id="swatches" role="radiogroup" aria-label="Тема оформления">
+                <button class="sw on" role="radio" aria-checked="true" data-t="violet" style="--a:#9B5CFF;--b:#27D7E8"><i></i>Глубокая ночь</button>
+                <button class="sw" role="radio" aria-checked="false" data-t="neon" style="--a:#FF4EDB;--b:#35E8FF"><i></i>Neon</button>
+                <button class="sw" role="radio" aria-checked="false" data-t="emerald" style="--a:#20C982;--b:#A3E635"><i></i>Emerald</button>
+                <button class="sw" role="radio" aria-checked="false" data-t="crimson" style="--a:#F04472;--b:#FF9A55"><i></i>Crimson</button>
+                <button class="sw" role="radio" aria-checked="false" data-t="ocean" style="--a:#2F9BFF;--b:#21D3C5"><i></i>Ocean</button>
+              </div>
+              <div class="mini-hero"><div><small>ИГРА</small><b>Готов к игре</b></div><div class="a-play"><svg class="ic"><use href="#i-play"/></svg>ИГРАТЬ</div></div>
+              <div class="a-tiles"><div><small>СБОРКИ</small><b>3</b></div><div><small>ПАМЯТЬ</small><b>8 ГБ</b></div><div><small>СОСТОЯНИЕ</small><b class="ok">Готов</b></div></div>
+              <div class="mods"><div><i></i>FiercyZombi<em>1.21.1 · NeoForge</em></div><div><i></i>Fiercy Survival<em>1.20.4 · Fabric</em></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────── КАТАЛОГ ───────────── -->
+<section class="section" id="catalog">
+  <div class="wrap">
+    <header class="sec-head reveal">
+      <span class="eyebrow">Каталог</span>
+      <h2>Что поставить <span class="grad">сегодня</span></h2>
+      <p>Официальные сборки Fiercy и живой поиск по Modrinth. В лаунчере то же самое ставится одной кнопкой.</p>
+    </header>
+
+    <div class="cat-bar reveal">
+      <div class="tabs tabs-pill" role="tablist" aria-label="Источник" id="srcTabs">
+        <button class="tab on" role="tab" aria-selected="true" data-src="fiercy">FiercyCity</button>
+        <button class="tab" role="tab" aria-selected="false" data-src="modpack">Сборки</button>
+        <button class="tab" role="tab" aria-selected="false" data-src="mod">Моды</button>
+        <button class="tab" role="tab" aria-selected="false" data-src="resourcepack">Ресурспаки</button>
+        <button class="tab" role="tab" aria-selected="false" data-src="shader">Шейдеры</button>
+      </div>
+      <label class="search"><svg class="ic"><use href="#i-search"/></svg><input id="catSearch" type="search" placeholder="Поиск по каталогу" autocomplete="off" aria-label="Поиск по каталогу"></label>
+    </div>
+
+    <div class="cat-grid" id="catGrid" aria-live="polite"></div>
+    <p class="cat-note" id="catNote"></p>
+  </div>
+</section>
+
+<!-- ───────────── СКАЧАТЬ ───────────── -->
+<section class="section section-alt" id="download">
+  <div class="wrap">
+    <header class="sec-head reveal">
+      <span class="eyebrow">Скачать</span>
+      <h2>Установка за <span class="grad">минуту</span></h2>
+      <p>Текущая версия: <b data-version>1.0.2.13</b> <span id="relDate"></span></p>
+    </header>
+    <div class="dl-grid">
+      <article class="card dl main reveal">
+        <span class="badge">Рекомендуем</span>
+        <svg class="ic ic-xl"><use href="#i-win"/></svg>
+        <h3>Установщик</h3>
+        <p>FiercySetup.exe — ставит лаунчер, создаёт ярлык и обновляется сам.</p>
+        <a class="btn btn-primary btn-lg block" data-dl="setup" href="https://github.com/MENDI213/FiercyLauncher/releases/latest/download/FiercySetup.exe"><svg class="ic"><use href="#i-download"/></svg>Скачать <span class="size" data-size="FiercySetup.exe"></span></a>
+        <code class="hash" data-hash="FiercySetup.exe" title="SHA-256"></code>
+      </article>
+      <article class="card dl reveal">
+        <svg class="ic ic-xl"><use href="#i-folder"/></svg>
+        <h3>Портативная версия</h3>
+        <p>FiercyLauncher-win64.zip — распакуй в любую папку и запускай. Без установки.</p>
+        <a class="btn btn-secondary btn-lg block" data-dl="zip" href="https://github.com/MENDI213/FiercyLauncher/releases/latest/download/FiercyLauncher-win64.zip"><svg class="ic"><use href="#i-download"/></svg>Скачать .zip <span class="size" data-size="FiercyLauncher-win64.zip"></span></a>
+        <code class="hash" data-hash="FiercyLauncher-win64.zip" title="SHA-256"></code>
+      </article>
+      <article class="card dl reveal">
+        <svg class="ic ic-xl"><use href="#i-github"/></svg>
+        <h3>Исходный код</h3>
+        <p>Открытый репозиторий: можно изучить, собрать самому и предложить правки.</p>
+        <a class="btn btn-secondary btn-lg block" href="https://github.com/MENDI213/FiercyLauncher" target="_blank" rel="noopener"><svg class="ic"><use href="#i-github"/></svg>Открыть на GitHub</a>
+        <a class="link" href="https://github.com/MENDI213/FiercyLauncher/releases" target="_blank" rel="noopener">Все релизы <svg class="ic ic-sm"><use href="#i-ext"/></svg></a>
+      </article>
+    </div>
+
+    <ol class="steps reveal">
+      <li><b>1</b><div><h4>Скачай</h4><p>Выбери установщик или zip-архив.</p></div></li>
+      <li><b>2</b><div><h4>Запусти</h4><p>Если Windows спросит — «Подробнее» → «Выполнить в любом случае».</p></div></li>
+      <li><b>3</b><div><h4>Играй</h4><p>Выбери сборку, введи ник и нажми «Играть».</p></div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- ───────────── FAQ ───────────── -->
+<section class="section" id="faq">
+  <div class="wrap narrow">
+    <header class="sec-head reveal">
+      <span class="eyebrow">Вопросы</span>
+      <h2>Частые <span class="grad">вопросы</span></h2>
+    </header>
+    <div class="faq reveal">
+      <details><summary>Лаунчер платный?</summary><p>Нет. FiercyLauncher бесплатный, а его код открыт на GitHub.</p></details>
+      <details><summary>Нужно ли отдельно ставить Java?</summary><p>Нет. Лаунчер сам подбирает и устанавливает нужную версию Java для выбранной сборки.</p></details>
+      <details><summary>Какие загрузчики поддерживаются?</summary><p>Vanilla, Fabric, Forge, NeoForge и Quilt. Версию загрузчика можно выбрать вручную или оставить «последнюю стабильную».</p></details>
+      <details><summary>Откуда берутся моды и сборки?</summary><p>Из каталогов Modrinth и CurseForge прямо в лаунчере. Для CurseForge нужен собственный API-ключ — он хранится в системном хранилище, а не в настройках.</p></details>
+      <details><summary>Windows ругается на файл. Это безопасно?</summary><p>Установщик ещё не имеет платной подписи, поэтому SmartScreen может показать предупреждение. Сверь SHA-256 из блока «Скачать» с файлом или собери лаунчер из исходников.</p></details>
+      <details><summary>Как поставить FiercyZombi?</summary><p>Открой раздел FiercyCity в лаунчере и нажми «Установить». Файлы сборки проверяются по манифесту, а сохранения и ваши моды не затрагиваются.</p></details>
+      <details><summary>Это официальный лаунчер Minecraft?</summary><p>Нет. Fiercy — неофициальный проект сообщества. Minecraft — торговая марка Mojang Studios и Microsoft.</p></details>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────── CTA ───────────── -->
+<section class="section cta-sec">
+  <div class="wrap">
+    <div class="cta reveal">
+      <div class="orb orb-c" aria-hidden="true"></div>
+      <h2>Готов <span class="grad">играть?</span></h2>
+      <p>Скачай лаунчер и запусти свою первую сборку уже сегодня.</p>
+      <a class="btn btn-primary btn-lg" data-dl="setup" href="https://github.com/MENDI213/FiercyLauncher/releases/latest/download/FiercySetup.exe"><svg class="ic"><use href="#i-win"/></svg>Скачать для Windows</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot-top">
+      <a class="brand" href="#top"><img src="assets/FiercyCity.png" width="32" height="32" alt="" class="brand-logo"><span class="brand-name">FIERCY</span></a>
+      <nav class="foot-links" aria-label="Ссылки">
+        <a href="#features">Возможности</a>
+        <a href="#catalog">Каталог</a>
+        <a href="#download">Скачать</a>
+        <a href="https://github.com/MENDI213/FiercyLauncher" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/MENDI213/FiercyZombi" target="_blank" rel="noopener">FiercyZombi</a>
+      </nav>
+    </div>
+    <div class="foot-bottom">
+      <p>© <span id="year">2026</span> Fiercy. Все права защищены. Владелец проекта Fiercy — <a href="https://github.com/MENDI213" target="_blank" rel="noopener">MENDI213</a>.</p>
+      <p class="muted">Неофициальный проект сообщества. Minecraft — торговая марка Mojang Studios и Microsoft.</p>
+    </div>
+  </div>
+</footer>
+
+<script src="config.js"></script>
+<script src="app.js" defer></script>
+</body>
+</html>

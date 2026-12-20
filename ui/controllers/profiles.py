@@ -93,7 +93,7 @@ class ProfilesMixin:
                     f"({target_profile.get('minecraft_version', '?')} · {target_profile.get('loader', 'vanilla')})."
                 )
             else:
-                self.catalog_target_hint.setText("Сначала выбери сборку. Готовые сборки можно скачать отдельно.")
+                self.catalog_target_hint.setText("Выбери сборку")
         has_profile = self._has_active_profile()
         for name in ("rename_profile_button", "delete_profile_button", "save_profile_button",
                      "install_profile_button", "play_profile_button"):

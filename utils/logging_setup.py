@@ -54,4 +54,6 @@ def configure_logging() -> Path:
         handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s"))
         root.addHandler(handler)
     logging.getLogger("urllib3").setLevel(logging.WARNING)
+    # Параллельные загрузки превышают размер пула — это безвредно, но засоряет лог сотнями строк.
+    logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
     return path

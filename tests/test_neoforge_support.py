@@ -17,6 +17,9 @@ from core.neoforge_support import (
     neoforge_mirror_url,
     extract_neoforge_installer_libraries,
     is_trusted_neoforge_download_url,
+    is_safe_neoforge_redirect_target,
+    is_allowed_neoforge_url,
+    validate_neoforge_installer_archive,
 )
 
 
@@ -270,3 +273,75 @@ def test_trusts_current_bmclapi_edge_hosts(host):
 ])
 def test_rejects_bmclapi_edge_lookalikes(host):
     assert not is_trusted_neoforge_download_url(f"https://{host}/maven/example.jar")
+
+
+@pytest.mark.parametrize("url", [
+    "https://mirrors.cernet.edu.cn/bmclapi/net/neoforged/neoforge/21.1.268/x.jar",
+    "https://mirror.nyist.edu.cn/bmclapi/x.jar",
+    "https://bmclapi3.mcsw.io/x.jar",
+    "https://some-new-edge-42.example-cdn.net/bmclapi/x.jar",
+])
+def test_any_public_https_host_is_accepted_as_a_redirect_target(url):
+    assert is_safe_neoforge_redirect_target(url)
+    assert is_allowed_neoforge_url(url, redirected=True)
+
+
+@pytest.mark.parametrize("url", [
+    "http://mirror.example.com/x.jar",
+    "https://user:pw@mirror.example.com/x.jar",
+    "https://mirror.example.com:8443/x.jar",
+    "https://127.0.0.1/x.jar",
+    "https://192.168.1.10/x.jar",
+    "https://[::1]/x.jar",
+    "https://localhost/x.jar",
+    "https://router.local/x.jar",
+    "https://printer.lan/x.jar",
+    "https://nodot/x.jar",
+    "file:///etc/passwd",
+])
+def test_unsafe_redirect_targets_are_rejected(url):
+    assert not is_safe_neoforge_redirect_target(url)
+    assert not is_allowed_neoforge_url(url, redirected=True)
+
+
+def test_arbitrary_hosts_are_not_accepted_as_the_first_request():
+    assert not is_allowed_neoforge_url("https://mirror.example.com/x.jar", redirected=False)
+    assert is_allowed_neoforge_url("https://bmclapi2.bangbang93.com/neoforge/version/21.1.268/download/installer.jar",
+                                   redirected=False)
+
+
+def _write_installer(path: Path, profile: dict) -> Path:
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("install_profile.json", json.dumps(profile))
+    return path
+
+
+def test_installer_archive_matching_the_requested_build_passes(tmp_path: Path):
+    jar = _write_installer(tmp_path / "ok.jar", {"minecraft": "1.21.1", "version": "neoforge-21.1.268"})
+    validate_neoforge_installer_archive(jar, "1.21.1", "21.1.268")
+
+
+def test_installer_for_another_minecraft_or_build_is_rejected(tmp_path: Path):
+    wrong_mc = _write_installer(tmp_path / "mc.jar", {"minecraft": "1.20.4", "version": "neoforge-21.1.268"})
+    with pytest.raises(ValueError, match="Minecraft"):
+        validate_neoforge_installer_archive(wrong_mc, "1.21.1", "21.1.268")
+    wrong_build = _write_installer(tmp_path / "build.jar", {"minecraft": "1.21.1", "version": "neoforge-21.1.100"})
+    with pytest.raises(ValueError, match="другую сборку"):
+        validate_neoforge_installer_archive(wrong_build, "1.21.1", "21.1.268")
+
+
+def test_installer_without_profile_or_not_a_zip_is_rejected(tmp_path: Path):
+    empty = tmp_path / "empty.jar"
+    with zipfile.ZipFile(empty, "w") as archive:
+        archive.writestr("readme.txt", "x")
+    with pytest.raises(ValueError, match="install_profile"):
+        validate_neoforge_installer_archive(empty, "1.21.1", "21.1.268")
+    bogus = tmp_path / "bogus.jar"
+    bogus.write_bytes(b"<html>blocked</html>")
+    with pytest.raises(ValueError):
+        validate_neoforge_installer_archive(bogus, "1.21.1", "21.1.268")
+
+
+def test_legacy_forge_style_1_20_1_build_is_matched_by_its_numeric_tail(tmp_path: Path):
+    jar = _write_installer(tmp_path / "legacy.jar", {"minecraft": "1.20.1", "version": "1.20.1-forge-47.1.106"})
+    validate_neoforge_installer_archive(jar, "1.20.1", "1.20.1-47.1.106")

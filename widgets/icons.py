@@ -44,6 +44,11 @@ _P = {
     "skull": '<path d="M12 3a8 8 0 0 0-8 8c0 2.6 1.2 4.4 3 5.6V20h10v-3.4c1.8-1.2 3-3 3-5.6a8 8 0 0 0-8-8z"/><path d="M9 12v.01M15 12v.01M10 20v-3M14 20v-3M12 14.5l-.8 1.5h1.6z"/>',
     "sliders": '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
     "log": '<path d="M5 4h14v16H5z"/><path d="M8.5 9h7M8.5 13h7M8.5 17h4"/>',
+    "sparkles": '<path d="M10 3.5l1.7 5L16.5 10l-4.8 1.5L10 16.5l-1.7-5L3.5 10l4.8-1.5z"/><path d="M18 14v5M15.5 16.5h5"/>',
+    "file-text": '<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
+    "file-search": '<path d="M12.5 3H6v18h6M12.5 3 18 8.5V11"/><path d="M12.5 3v5.5H18"/><circle cx="16" cy="16.2" r="3"/><path d="m21 21-2.7-2.7"/>',
+    "terminal": '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m7.5 10 3 2.5-3 2.5M13 15h4"/>',
+    "copy": '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/>',
     "heart": '<path d="M12 20.5s-8-4.6-8-10.4A4.6 4.6 0 0 1 12 7a4.6 4.6 0 0 1 8 3.1c0 5.8-8 10.4-8 10.4z"/>',
 }
 

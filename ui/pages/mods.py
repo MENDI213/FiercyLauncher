@@ -221,7 +221,7 @@ def _build_mine(win) -> QWidget:
     rb.setContentsMargins(0, 0, 0, 0)
     rb.setSpacing(10)
 
-    win.profile_header_card = Card(hero=True)
+    win.profile_header_card = Card()
     hb = QHBoxLayout(win.profile_header_card)
     hb.setContentsMargins(16, 12, 14, 12)
     hb.setSpacing(12)
@@ -418,8 +418,7 @@ def _build_create(win) -> QWidget:
     page.setObjectName("CreateProfilePage")
     lay = QVBoxLayout(page)
     lay.setContentsMargins(0, 0, 0, 0)
-    card = SectionCard("Новая игровая сборка",
-                       "Выбери Minecraft и загрузчик. Сборка получит отдельную папку в instances.", "plus")
+    card = SectionCard("Новая игровая сборка", "", "plus")
     card.setMaximumWidth(760)
     grid = QGridLayout()
     grid.setHorizontalSpacing(16)

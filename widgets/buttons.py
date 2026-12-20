@@ -141,6 +141,11 @@ class FancyButton(QPushButton):
         accent, accent2 = theme.qcolor("accent"), theme.qcolor("accent2")
         text_color = theme.qcolor("text")
         path = rounded_path(rect, radius)
+        if not enabled:
+            # Приглушаем ВСЮ кнопку (фон + текст) и не рисуем яркий градиент у недоступной «Играть».
+            p.setOpacity(0.5)
+            if variant == "primary":
+                variant = "secondary"
 
         if variant == "primary" or (variant == "chip" and ck > 0.01):
             grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
@@ -189,9 +194,6 @@ class FancyButton(QPushButton):
             p.setPen(QPen(theme.qcolor("accent2", 0.85 * fo), 1.6))
             p.setBrush(Qt.NoBrush)
             p.drawPath(rounded_path(QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5), radius))
-        if not enabled:
-            p.setOpacity(0.42)
-
         font = self._font_for_paint()
         p.setFont(font)
         fm = QFontMetrics(font)

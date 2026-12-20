@@ -39,3 +39,8 @@ config/server.local.json
 *.pfx
 *.pem
 release_private.key
+
+# Локальные данные лаунчера, кэш и скомпилированные файлы — не коммитить
+FiercyLauncherData/
+*.pyc
+main.cpython-*.pyc

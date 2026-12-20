@@ -43,7 +43,7 @@ from core.neoforge_support import (
     neoforge_bmclapi_installer_url, extract_neoforge_versions,
     BMCLAPI_BASE, BMCLAPI_MAVEN_MIRROR, ensure_launcher_profiles, find_installed_neoforge_version,
     extract_neoforge_installer_libraries, neoforge_mirror_url,
-    is_trusted_neoforge_download_url,
+    is_trusted_neoforge_download_url, is_allowed_neoforge_url, validate_neoforge_installer_archive,
 )
 
 log = logging.getLogger("fiercy.minecraft")
@@ -54,16 +54,18 @@ _LOADER_VERSION_CACHE_TTL = 600.0
 
 
 def _safe_neoforge_get(url: str, **kwargs):
-    """GET a NeoForge artifact while validating every HTTPS redirect before following it."""
+    """GET a NeoForge artifact, validating every redirect hop before following it.
+
+    The first URL must come from the strict origin list (official Maven / BMCLAPI).
+    Redirect targets (BMCLAPI's rotating mirror pool) only have to be safe: HTTPS on
+    port 443, a public DNS name, no credentials. Plain-HTTP redirects are upgraded to
+    HTTPS, never followed as HTTP. Integrity is enforced by the callers via hashes.
+    """
     current = str(url or "")
-    approved_http_mirrors = {
-        "mirrors.ustc.edu.cn", "mirrors.qlu.edu.cn", "mirrors.cernet.edu.cn",
-        "mirror.nyist.edu.cn", "bmclapi.lunar.cc",
-    }
-    for _ in range(6):
-        if not is_trusted_neoforge_download_url(current):
+    for hop in range(8):
+        if not is_allowed_neoforge_url(current, redirected=hop > 0):
             host = (urlsplit(current).hostname or "неизвестный адрес")
-            raise RuntimeError(f"NeoForge перенаправил на недоверенный адрес: {host}")
+            raise RuntimeError(f"NeoForge перенаправил на небезопасный адрес: {host}")
         response = requests.get(current, allow_redirects=False, **kwargs)
         if response.status_code not in {301, 302, 303, 307, 308}:
             return response
@@ -72,17 +74,54 @@ def _safe_neoforge_get(url: str, **kwargs):
         if not location:
             raise RuntimeError("Сервер NeoForge вернул перенаправление без адреса.")
         current = urljoin(current, location)
-        # Upgrade HTTP redirects only for exact, pre-approved mirrors.
         redirected = urlsplit(current)
-        host = (redirected.hostname or "").lower().rstrip(".")
-        if redirected.scheme.lower() == "http" and host in approved_http_mirrors:
-            if redirected.port not in (None, 80):
+        if redirected.scheme.lower() == "http":
+            try:
+                http_port = redirected.port
+            except ValueError:
+                http_port = -1
+            if http_port not in (None, 80):
                 raise RuntimeError("Зеркало NeoForge использует нестандартный HTTP-порт.")
+            host = (redirected.hostname or "").lower().rstrip(".")
             current = urlunsplit(("https", host, redirected.path, redirected.query, redirected.fragment))
-        if not is_trusted_neoforge_download_url(current):
-            host = (urlsplit(current).hostname or "неизвестный адрес")
-            raise RuntimeError(f"NeoForge перенаправил на недоверенный адрес: {host}")
     raise RuntimeError("Слишком много перенаправлений при загрузке NeoForge.")
+
+
+def _official_installer_sha1(official_url: str) -> str | None:
+    """SHA-1 published next to the installer on the official Maven, or None when unreachable."""
+    try:
+        response = _safe_neoforge_get(
+            str(official_url) + ".sha1", timeout=(4, 6),
+            headers={"User-Agent": LAUNCHER_NAME, "Accept": "text/plain, */*"},
+        )
+        try:
+            if response.status_code != 200:
+                return None
+            token = (response.text or "").strip().split()[0].lower() if (response.text or "").strip() else ""
+        finally:
+            response.close()
+    except (requests.RequestException, RuntimeError, ValueError, IndexError):
+        return None
+    return token if re.fullmatch(r"[0-9a-f]{40}", token) else None
+
+
+def _verify_neoforge_installer(installer: Path, minecraft_version: str, loader_version: str,
+                               official_url: str, progress=None) -> None:
+    """Reject a wrong/tampered installer; delete it so the next attempt downloads a fresh copy."""
+    try:
+        validate_neoforge_installer_archive(installer, minecraft_version, loader_version)
+        reference = _official_installer_sha1(official_url)
+        if reference is None:
+            log.warning("NeoForge installer %s: official SHA-1 unreachable, structure check only", installer.name)
+        elif _sha1_file(installer) != reference:
+            raise ValueError("SHA-1 не совпадает с официальным Maven NeoForged")
+        else:
+            log.info("NeoForge installer %s: SHA-1 matches the official Maven", installer.name)
+            if progress:
+                progress("Установщик NeoForge проверен по SHA-1 официального Maven")
+    except ValueError as exc:
+        safe_unlink(installer, logger=log, description="непроверенный установщик NeoForge")
+        raise RuntimeError(f"Установщик NeoForge не прошёл проверку: {exc}. Файл удалён, повтори установку.") from exc
 
 
 def _callback(worker: QThread, rate_limiter=None):
@@ -210,9 +249,9 @@ def _download_neoforge_file(url: str | list[str] | tuple[str, ...], destination:
             with _safe_neoforge_get(source_url, stream=True, timeout=request_timeout, headers=headers) as response:
                 response.raise_for_status()
                 final_url = str(response.url or source_url)
-                if not is_trusted_neoforge_download_url(final_url):
+                if not is_allowed_neoforge_url(final_url, redirected=True):
                     final_host = (urlsplit(final_url).hostname or "").lower()
-                    raise RuntimeError(f"Источник установщика перенаправил на недоверенный адрес: {final_host}")
+                    raise RuntimeError(f"Источник установщика перенаправил на небезопасный адрес: {final_host}")
                 content_type = str(response.headers.get("Content-Type", "")).lower()
                 if "text/html" in content_type:
                     raise RuntimeError("Вместо установщика сервер вернул HTML-страницу.")
@@ -329,8 +368,8 @@ def _download_neoforge_library(entry: dict, libraries_root: Path, cancel_event=N
                 final_url = str(response.url or source_url)
                 final = urlsplit(final_url)
                 final_host = (final.hostname or "").lower().rstrip(".")
-                if not is_trusted_neoforge_download_url(final_url):
-                    raise RuntimeError(f"Зависимость перенаправлена на недоверенный адрес: {final_host}")
+                if not is_allowed_neoforge_url(final_url, redirected=True):
+                    raise RuntimeError(f"Зависимость перенаправлена на небезопасный адрес: {final_host}")
                 content_length = int(response.headers.get("Content-Length", "0") or 0)
                 expected_size = int(entry.get("size") or 0)
                 if expected_size and content_length and content_length != expected_size:
@@ -577,6 +616,7 @@ def install_neoforge_client(minecraft_version: str, loader_version: str, game_ro
         ]
         _download_neoforge_file(mirror_urls, installer, progress, cancel_event,
                                  download_control, rate_limiter)
+    _verify_neoforge_installer(installer, minecraft_version, version, official_installer_url, progress)
 
     # LegacyInstaller refuses to run without a real launcher profile. Ensure one
     # exists without replacing the user's existing profiles/settings.

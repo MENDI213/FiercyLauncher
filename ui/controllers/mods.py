@@ -475,9 +475,7 @@ class ModsMixin:
         self.mod_catalog_widget.set_loading(False)
         self.mod_catalog_widget.set_has_more(self._mod_search_offset < total_hits and bool(results))
         if results:
-            self.mod_status_label.setText(
-                "Проекты совместимы с выбранной версией Minecraft. Открой карточку для описания, галереи и версий."
-            )
+            self.mod_status_label.setText("")
 
     def _start_next_mod_image_workers(self):
         # Не создаём 48 одновременных QThread/HTTP-соединений: это блокировало

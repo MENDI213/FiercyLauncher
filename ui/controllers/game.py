@@ -48,10 +48,7 @@ class GameMixin:
         self.versions = versions
         self._populate_version_combo()
         hidden_snapshots = not self.show_snapshots_check.isChecked()
-        suffix = " Снапшоты скрыты — включи их в настройках." if hidden_snapshots else ""
-        self.install_status.setText(
-            f"Доступно версий Minecraft: {self.version_combo.count()}.{suffix}"
-        )
+        self.install_status.setText(f"Версий: {self.version_combo.count()}" + (" · без снапшотов" if hidden_snapshots else ""))
         self._set_status("список версий загружен")
         if self._has_active_profile():
             self._refresh_profile_setup_controls()
@@ -137,9 +134,9 @@ class GameMixin:
             self._populate_version_combo()
             total = self.version_combo.count()
             if checked:
-                self.install_status.setText(f"Доступно версий Minecraft: {total}, включая снапшоты.")
+                self.install_status.setText(f"Версий: {total} · со снапшотами")
             else:
-                self.install_status.setText(f"Доступно стабильных и старых версий: {total}. Снапшоты скрыты.")
+                self.install_status.setText(f"Версий: {total} · без снапшотов")
             if self._has_active_profile():
                 self._refresh_profile_setup_controls()
         self._settings_changed()

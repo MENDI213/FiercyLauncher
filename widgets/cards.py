@@ -79,8 +79,10 @@ class SectionCard(Card):
             self.title_label = _label(title, "CardTitle")
             texts.addWidget(self.title_label)
             if description:
-                self.description_label = _label(description, "Muted", True)
-                texts.addWidget(self.description_label)
+                # Подробности — всплывающей подсказкой, а не стеной текста под заголовком.
+                self.title_label.setToolTip(description)
+                if hasattr(self, "icon_label"):
+                    self.icon_label.setToolTip(description)
             head.addLayout(texts, 1)
             self.header_row = head
             outer.addLayout(head)

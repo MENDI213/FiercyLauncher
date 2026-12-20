@@ -347,8 +347,9 @@ class ActivityDrawer(QFrame):
                 item.widget().deleteLater()
         shown = 0
         unread = sum(1 for n in notifications if not n.get("read", False))
+        filtering = any(self._filters.values())
         for item in reversed(notifications):
-            if not self._filters.get(str(item.get("kind", "info")), True):
+            if filtering and not self._filters.get(str(item.get("kind", "info")), True):
                 continue
             row = NotificationRow(item)
             row.clicked.connect(self.notificationRead)
